@@ -47,10 +47,10 @@ object FrameVideoEncoder {
             return@withContext false
         }
 
-        // Tek kare varsa geçerli video süresi oluşması için 2. kare olarak çoğalt
-        if (validPairs.size == 1) {
-            val first = validPairs.first()
-            validPairs.add(first.first to (first.second + 500L))
+        // Donanımsal H.264 kodlayıcıların 1-2 karede kare düşürüp mvhd duration=0 üretmemesi için en az 4 kareye tamamla
+        while (validPairs.size in 1..3) {
+            val last = validPairs.last()
+            validPairs.add(last.first to (last.second + 333L))
         }
 
         // İlk kareden gerçek en-boy oranını hesapla ki görüntü basık/uzun çıkmasın
@@ -129,7 +129,7 @@ object FrameVideoEncoder {
                 }
 
                 var emptyTries = 0
-                val maxEmptyTries = if (endOfStream) 30 else 3
+                val maxEmptyTries = if (endOfStream) 120 else 3
                 while (emptyTries < maxEmptyTries) {
                     val outputIndex = codec!!.dequeueOutputBuffer(bufferInfo, if (endOfStream) 20_000 else 5_000)
                     when {
@@ -187,6 +187,11 @@ object FrameVideoEncoder {
                 } finally {
                     bitmap.recycle()
                 }
+
+                // Donanımsal Surface tampon zaman damgalarının çakışmasını önle
+                try {
+                    Thread.sleep(15)
+                } catch (ignored: InterruptedException) {}
 
                 drainEncoder(endOfStream = false)
             }

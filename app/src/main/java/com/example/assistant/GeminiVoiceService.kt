@@ -68,6 +68,13 @@ class GeminiVoiceService : VoiceInteractionService() {
         @Volatile
         private var pendingFrameDeferred: CompletableDeferred<Boolean>? = null
 
+        @Volatile
+        private var sessionDestroyedDeferred: CompletableDeferred<Unit>? = null
+
+        @Volatile
+        var recordingStartedAtMs: Long = 0L
+            private set
+
         private val burstFrames = mutableListOf<Pair<File, Long>>()
         private val pendingWriteJobs = mutableListOf<Job>()
         private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -77,6 +84,20 @@ class GeminiVoiceService : VoiceInteractionService() {
                 isActiveService(context, ComponentName(context, GeminiVoiceService::class.java))
             } catch (e: Exception) {
                 activeInstance != null
+            }
+        }
+
+        fun prepareForNextSession(): CompletableDeferred<Unit> {
+            val d = CompletableDeferred<Unit>()
+            sessionDestroyedDeferred = d
+            return d
+        }
+
+        fun notifySessionDestroyed(isBurstFrame: Boolean, handledScreenshot: Boolean) {
+            sessionDestroyedDeferred?.complete(Unit)
+            sessionDestroyedDeferred = null
+            if (isBurstFrame && !handledScreenshot) {
+                pendingFrameDeferred?.complete(false)
             }
         }
 
@@ -164,9 +185,7 @@ class GeminiVoiceService : VoiceInteractionService() {
         fun onAssistantBurstNullFrame() {
             consecutiveNullFrames++
             pendingFrameDeferred?.complete(false)
-            if (consecutiveNullFrames >= 4) {
-                activeInstance?.handleConsecutiveNullFrames()
-            }
+            Log.w(TAG, "Asistan karesi null döndü (ardışık=$consecutiveNullFrames)")
         }
     }
 
@@ -268,7 +287,10 @@ class GeminiVoiceService : VoiceInteractionService() {
             val args = Bundle().apply {
                 putBoolean(GeminiVoiceSession.EXTRA_SINGLE_OVERLAY_SHOT, true)
             }
-            showSession(args, VoiceInteractionSession.SHOW_WITH_SCREENSHOT)
+            showSession(
+                args,
+                VoiceInteractionSession.SHOW_WITH_ASSIST or VoiceInteractionSession.SHOW_WITH_SCREENSHOT
+            )
         } catch (e: Exception) {
             Log.e(TAG, "Asistan ekran görüntüsü tetiklenemedi: ${e.message}", e)
             CaptureStateManager.notifyCaptureResult(null)
@@ -282,6 +304,7 @@ class GeminiVoiceService : VoiceInteractionService() {
             return
         }
         isAssistantBurstRunning = true
+        recordingStartedAtMs = System.currentTimeMillis()
 
         val tempDir = File(cacheDir, "assistant_burst_${System.currentTimeMillis()}").apply {
             if (!exists()) mkdirs()
@@ -306,30 +329,40 @@ class GeminiVoiceService : VoiceInteractionService() {
             val startTime = System.currentTimeMillis()
             var lastReportedSec = 0
 
-            // İlk kare kullanıcı basılı tutmasından geldiyse oturum kapanması için kısa bekleme
-            if (initialOwnedBitmap != null) {
-                delay(180)
+            // Önceki Asistan oturumunun tamamen kapanmasını bekle
+            val pendingDestroy = sessionDestroyedDeferred
+            if (pendingDestroy != null) {
+                withTimeoutOrNull(450) { pendingDestroy.await() }
             }
+            delay(80)
 
             while (isActive && isAssistantBurstRunning) {
                 val frameStart = System.currentTimeMillis()
                 val deferred = CompletableDeferred<Boolean>()
                 pendingFrameDeferred = deferred
+                val destroyWaiter = prepareForNextSession()
 
                 try {
                     val args = Bundle().apply {
                         putBoolean(GeminiVoiceSession.EXTRA_BURST_FRAME, true)
                     }
-                    showSession(args, VoiceInteractionSession.SHOW_WITH_SCREENSHOT)
+                    showSession(
+                        args,
+                        VoiceInteractionSession.SHOW_WITH_ASSIST or VoiceInteractionSession.SHOW_WITH_SCREENSHOT
+                    )
                 } catch (e: Exception) {
                     Log.e(TAG, "showSession hatası: ${e.message}")
                     deferred.complete(false)
+                    destroyWaiter.complete(Unit)
                 }
 
-                withTimeoutOrNull(900) {
+                val gotFrame = withTimeoutOrNull(900) {
                     deferred.await()
-                }
+                } ?: false
                 pendingFrameDeferred = null
+
+                // Bir sonraki showSession öncesi oturumun tamamen kapanmasını bekle
+                withTimeoutOrNull(300) { destroyWaiter.await() }
 
                 val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000).toInt()
                 if (elapsedSec != lastReportedSec) {
@@ -342,8 +375,14 @@ class GeminiVoiceService : VoiceInteractionService() {
                     )
                 }
 
+                // Kullanıcı tekrar basılı tutana kadar ASLA otomatik durdurma!
+                // Eğer cihaz arka plan showSession karesini engelliyorsa CPU harcamamak için bekleme süresini uzat.
                 val targetFps = CaptureStateManager.state.value.burstFps.coerceIn(2, 6)
-                val targetIntervalMs = 1000L / targetFps
+                val targetIntervalMs = if (!gotFrame && consecutiveNullFrames >= 3) {
+                    900L
+                } else {
+                    1000L / targetFps
+                }
                 val spent = System.currentTimeMillis() - frameStart
                 val waitMs = targetIntervalMs - spent
                 if (waitMs > 0) {
@@ -353,17 +392,10 @@ class GeminiVoiceService : VoiceInteractionService() {
         }
     }
 
-    private fun handleConsecutiveNullFrames() {
-        if (!isAssistantBurstRunning) return
-        serviceScope.launch {
-            CaptureStateManager.showToast("⚠️ Asistan ekran görüntüsü izni kapalı. Ayarlar > Varsayılan Asistan > Ekran görüntüsü kullan seçeneğini açın.")
-            stopAssistantBurstRecording()
-        }
-    }
-
     private fun stopAssistantBurstRecording() {
         if (!isAssistantBurstRunning) return
         isAssistantBurstRunning = false
+        recordingStartedAtMs = 0L
         burstLoopJob?.cancel()
         burstLoopJob = null
         pendingFrameDeferred?.complete(false)

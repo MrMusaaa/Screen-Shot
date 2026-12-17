@@ -64,6 +64,7 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
 
     private var isBurstFrameSession = false
     private var isSingleOverlayShotSession = false
+    private var handledScreenshot = false
 
     override fun onCreate() {
         super.onCreate()
@@ -103,6 +104,7 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
         super.onShow(args, showFlags)
         CaptureStateManager.loadPrefs(context.applicationContext)
 
+        handledScreenshot = false
         isBurstFrameSession = args?.getBoolean(EXTRA_BURST_FRAME, false) == true
         isSingleOverlayShotSession = args?.getBoolean(EXTRA_SINGLE_OVERLAY_SHOT, false) == true
 
@@ -113,8 +115,12 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
 
         val currentState = CaptureStateManager.state.value
         if (currentState.isRecording) {
-            CaptureStateManager.triggerStopRecording()
-            vibratePulse(context, longArrayOf(0, 140))
+            // İlk basılı tutmadan hemen sonraki (< 1000ms) olası çift tetiklemeyi yoksay
+            val elapsedSinceStart = System.currentTimeMillis() - GeminiVoiceService.recordingStartedAtMs
+            if (elapsedSinceStart >= 1000L) {
+                CaptureStateManager.triggerStopRecording()
+                vibratePulse(context, longArrayOf(0, 140))
+            }
             finish()
             return
         }
@@ -147,6 +153,7 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
 
     override fun onHandleScreenshot(screenshot: Bitmap?) {
         super.onHandleScreenshot(screenshot)
+        handledScreenshot = true
 
         if (isBurstFrameSession) {
             if (screenshot != null) {
@@ -195,6 +202,7 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
 
         // Basılı tutunca ardışık kare video modu: ilk kareyi alır almaz sessiz video kaydını başlat!
         if (currentState.assistantTriggerMode == AssistantTriggerMode.BURST_VIDEO) {
+            GeminiVoiceService.prepareForNextSession()
             GeminiVoiceService.startBurstWithInitialFrame(context.applicationContext, screenshot)
             finish()
             return
@@ -223,6 +231,11 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
         pendingScreenshotRunnable = runnable
         mainHandler.postDelayed(runnable, 650)
         finish()
+    }
+
+    override fun onDestroy() {
+        GeminiVoiceService.notifySessionDestroyed(isBurstFrameSession, handledScreenshot)
+        super.onDestroy()
     }
 }
 

@@ -96,16 +96,17 @@ class LiveVideoEncoder(
     fun startAsync(initialSafeBitmap: Bitmap?, initialTimestampMs: Long) {
         encoderScope.launch {
             try {
-                val safeFps = targetFps.coerceIn(6, 30)
-                val bitrate = if (minOf(width, height) >= 900) 7_500_000 else 4_500_000
+                val safeFps = targetFps.coerceIn(6, 60)
+                val bitrate = if (minOf(width, height) >= 900) 4_500_000 else 3_000_000
                 val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                     setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                    setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
                     setInteger(MediaFormat.KEY_FRAME_RATE, safeFps)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         setInteger(MediaFormat.KEY_PRIORITY, 0) // Gerçek zamanlı öncelik
-                        setInteger(MediaFormat.KEY_OPERATING_RATE, 30)
+                        setInteger(MediaFormat.KEY_OPERATING_RATE, safeFps.coerceAtLeast(30))
                     }
                 }
 

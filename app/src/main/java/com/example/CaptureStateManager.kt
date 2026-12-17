@@ -23,7 +23,7 @@ data class CaptureState(
     val recordingDurationSec: Int = 0,
     val recordingFrameCount: Int = 0,
     val assistantTriggerMode: AssistantTriggerMode = AssistantTriggerMode.BURST_VIDEO,
-    val burstFps: Int = 12,
+    val burstFps: Int = 30,
     val silentHapticOnly: Boolean = true,
     val lastCapturedImageUri: Uri? = null,
     val lastCapturedVideoUri: Uri? = null,
@@ -43,7 +43,7 @@ sealed interface CaptureEvent {
 object CaptureStateManager {
     private const val PREFS_NAME = "assistant_capture_prefs"
     private const val KEY_TRIGGER_MODE = "trigger_mode"
-    private const val KEY_BURST_FPS = "burst_fps_v2"
+    private const val KEY_BURST_FPS = "burst_fps_v3"
     private const val KEY_SILENT_HAPTIC = "silent_haptic_only"
 
     private val _state = MutableStateFlow(CaptureState())
@@ -64,7 +64,7 @@ object CaptureStateManager {
         } catch (e: Exception) {
             AssistantTriggerMode.BURST_VIDEO
         }
-        val fps = prefs.getInt(KEY_BURST_FPS, 12).coerceIn(6, 24)
+        val fps = prefs.getInt(KEY_BURST_FPS, 30).coerceIn(6, 60)
         val silentHaptic = prefs.getBoolean(KEY_SILENT_HAPTIC, true)
         _state.value = _state.value.copy(
             assistantTriggerMode = mode,
@@ -82,7 +82,7 @@ object CaptureStateManager {
     }
 
     fun setBurstFps(context: Context, fps: Int) {
-        val safeFps = fps.coerceIn(6, 24)
+        val safeFps = fps.coerceIn(6, 60)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putInt(KEY_BURST_FPS, safeFps)

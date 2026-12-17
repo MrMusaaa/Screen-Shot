@@ -54,11 +54,13 @@ class MediaRecorderManager(private val context: Context) {
     fun prepareRecorder(
         width: Int,
         height: Int,
-        includeAudio: Boolean = false
+        includeAudio: Boolean = false,
+        targetFps: Int = 60
     ): Surface {
         // Çift sayı olmalı (H264 encoder gereksinimi)
         val validWidth = if (width % 2 == 0) width else width - 1
         val validHeight = if (height % 2 == 0) height else height - 1
+        val safeFps = targetFps.coerceIn(15, 60)
 
         val capturesDir = File(context.filesDir, "captures").apply {
             if (!exists()) mkdirs()
@@ -88,8 +90,8 @@ class MediaRecorderManager(private val context: Context) {
                 recorder.setAudioEncodingBitRate(128000)
                 recorder.setAudioSamplingRate(44100)
             }
-            recorder.setVideoEncodingBitRate(8 * 1024 * 1024) // 8 Mbps
-            recorder.setVideoFrameRate(30)
+            recorder.setVideoEncodingBitRate(if (safeFps >= 45) 8 * 1024 * 1024 else 5 * 1024 * 1024)
+            recorder.setVideoFrameRate(safeFps)
 
             recorder.prepare()
             mediaRecorder = recorder

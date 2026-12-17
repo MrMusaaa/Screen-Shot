@@ -353,6 +353,8 @@ class ScreenCaptureService : Service() {
     private val burstFrames = mutableListOf<Pair<File, Long>>()
     private var burstHandlerThread: HandlerThread? = null
 
+    private var isHardwareRecording = false
+
     private fun toggleRecording() {
         if (CaptureStateManager.state.value.isRecording) {
             stopRecording()
@@ -372,129 +374,59 @@ class ScreenCaptureService : Service() {
         try {
             setupDisplayMetrics()
 
-            val tempDir = File(cacheDir, "burst_rec_${System.currentTimeMillis()}").apply {
-                if (!exists()) mkdirs()
-            }
-            burstTempDir = tempDir
-            synchronized(burstFrames) { burstFrames.clear() }
-
             val targetWidth = minOf(1080, screenWidth).let { if (it % 2 == 0) it else it - 1 }
             val targetHeight = (targetWidth * screenHeight / screenWidth).let { if (it % 2 == 0) it else it - 1 }
             val captureDensity = (screenDensity * targetWidth / screenWidth)
+            val targetFps = CaptureStateManager.state.value.burstFps.coerceIn(15, 60)
 
-            val handlerThread = HandlerThread("BurstCaptureThread").apply { start() }
-            val bgHandler = Handler(handlerThread.looper)
-            this.burstHandlerThread = handlerThread
-
-            val imageReader = ImageReader.newInstance(
-                targetWidth,
-                targetHeight,
-                PixelFormat.RGBA_8888,
-                3
+            val recorder = mediaRecorderManager ?: MediaRecorderManager(this).also { mediaRecorderManager = it }
+            val surface = recorder.prepareRecorder(
+                width = targetWidth,
+                height = targetHeight,
+                includeAudio = includeAudio,
+                targetFps = targetFps
             )
-            this.imageReader = imageReader
-
-            var frameIndex = 0
-            var lastCaptureTime = 0L
-            val targetFps = CaptureStateManager.state.value.burstFps.coerceIn(6, 24)
-            val frameIntervalMs = 1000L / targetFps
-
-            imageReader.setOnImageAvailableListener({ reader ->
-                if (!CaptureStateManager.state.value.isRecording) return@setOnImageAvailableListener
-                val now = System.currentTimeMillis()
-                if (now - lastCaptureTime < frameIntervalMs) {
-                    try {
-                        reader.acquireLatestImage()?.close()
-                    } catch (ignored: Exception) {}
-                    return@setOnImageAvailableListener
-                }
-
-                val img = try {
-                    reader.acquireLatestImage()
-                } catch (e: Exception) {
-                    null
-                } ?: return@setOnImageAvailableListener
-
-                lastCaptureTime = now
-
-                try {
-                    val planes = img.planes
-                    if (planes.isNotEmpty()) {
-                        val buffer = planes[0].buffer
-                        val pixelStride = planes[0].pixelStride
-                        val rowStride = planes[0].rowStride
-                        val rowPadding = rowStride - pixelStride * targetWidth
-                        val bufferWidth = targetWidth + (if (pixelStride > 0) rowPadding / pixelStride else 0)
-
-                        val rawBitmap = Bitmap.createBitmap(
-                            bufferWidth,
-                            targetHeight,
-                            Bitmap.Config.ARGB_8888
-                        )
-                        rawBitmap.copyPixelsFromBuffer(buffer)
-                        img.close()
-
-                        val cleanBitmap = if (rowPadding > 0 || bufferWidth != targetWidth) {
-                            val cropped = Bitmap.createBitmap(rawBitmap, 0, 0, targetWidth, targetHeight)
-                            rawBitmap.recycle()
-                            cropped
-                        } else {
-                            rawBitmap
-                        }
-
-                        val frameFile = File(tempDir, String.format(Locale.US, "frame_%05d.jpg", frameIndex++))
-                        FileOutputStream(frameFile).use { out ->
-                            cleanBitmap.compress(Bitmap.CompressFormat.JPEG, 93, out)
-                        }
-                        cleanBitmap.recycle()
-                        val totalCount = synchronized(burstFrames) {
-                            burstFrames.add(frameFile to now)
-                            burstFrames.size
-                        }
-                        val curSec = CaptureStateManager.state.value.recordingDurationSec
-                        CaptureStateManager.updateRecording(isRecording = true, durationSec = curSec, frameCount = totalCount)
-                    } else {
-                        img.close()
-                    }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Burst kare yakalama hatası: ${e.message}")
-                    try { img.close() } catch (ignored: Exception) {}
-                }
-            }, bgHandler)
 
             val vDisplay = proj.createVirtualDisplay(
-                "ScreenCapture_BurstRecording",
+                "ScreenCapture_HardwareRecording",
                 targetWidth,
                 targetHeight,
                 captureDensity,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                imageReader.surface,
+                surface,
                 null,
-                bgHandler
+                null
             )
             this.virtualDisplay = vDisplay
+            recorder.startRecording()
+            isHardwareRecording = true
 
             CaptureStateManager.updateRecording(isRecording = true, durationSec = 0, frameCount = 0)
-            updateNotification("Sessiz ekran kareleri kaydediliyor...")
+            updateNotification("Donanımsal $targetFps FPS ekran kaydı sürüyor...")
             vibrateFeedback(longArrayOf(0, 80, 80, 80))
-            CaptureStateManager.showToast("🎥 Sessiz Ekran Kaydı Başladı (Sıfır Bildirim)")
+            if (!CaptureStateManager.state.value.silentHapticOnly) {
+                CaptureStateManager.showToast("🎥 Donanımsal ${targetFps} FPS Kayıt Başladı")
+            }
 
-            var secondsCounter = 0
+            burstRecordJob?.cancel()
             burstRecordJob = serviceScope.launch(Dispatchers.Default) {
                 val startTime = System.currentTimeMillis()
+                var lastSec = 0
                 while (CaptureStateManager.state.value.isRecording) {
-                    delay(500)
+                    delay(300)
                     val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000).toInt()
-                    if (elapsedSec != secondsCounter) {
-                        secondsCounter = elapsedSec
-                        val count = synchronized(burstFrames) { burstFrames.size }
-                        CaptureStateManager.updateRecording(isRecording = true, durationSec = secondsCounter, frameCount = count)
+                    if (elapsedSec != lastSec) {
+                        lastSec = elapsedSec
+                        CaptureStateManager.updateRecording(
+                            isRecording = true,
+                            durationSec = lastSec,
+                            frameCount = lastSec * targetFps
+                        )
                     }
                 }
             }
-
         } catch (e: Exception) {
-            Log.e(TAG, "Sessiz kayıt başlatılamadı: ${e.message}", e)
+            Log.e(TAG, "Donanımsal kayıt başlatılamadı: ${e.message}", e)
             CaptureStateManager.showToast("Kayıt başlatılamadı: ${e.message}")
             stopBurstRecordingInternal()
         }
@@ -507,71 +439,28 @@ class ScreenCaptureService : Service() {
         CaptureStateManager.updateEncodingVideo(true)
         updateNotification("Ekran Yakalama ve Yüzen Menü Aktif")
         vibrateFeedback(longArrayOf(0, 120))
-        CaptureStateManager.showToast("⏹ Kayıt tamamlandı, video oluşturuluyor...")
 
         burstRecordJob?.cancel()
         burstRecordJob = null
 
         virtualDisplay?.release()
         virtualDisplay = null
-        imageReader?.close()
-        imageReader = null
-        try {
-            burstHandlerThread?.quitSafely()
-        } catch (ignored: Exception) {}
-        burstHandlerThread = null
 
-        serviceScope.launch {
-            val framesToEncode = synchronized(burstFrames) {
-                val list = burstFrames.toList()
-                burstFrames.clear()
-                list
-            }
-            val tempDir = burstTempDir
-            burstTempDir = null
+        val uri = if (isHardwareRecording) {
+            isHardwareRecording = false
+            mediaRecorderManager?.stopRecording()
+        } else {
+            null
+        }
 
-            if (framesToEncode.isEmpty()) {
-                CaptureStateManager.updateEncodingVideo(false)
-                CaptureStateManager.showToast("Kaydedilecek kare bulunamadı.")
-                tempDir?.deleteRecursively()
-                return@launch
+        if (uri != null) {
+            CaptureStateManager.setLastCapturedVideo(uri)
+            if (!CaptureStateManager.state.value.silentHapticOnly) {
+                CaptureStateManager.showToast("🎬 Akıcı video galeriye kaydedildi!")
             }
-
-            val capturesDir = File(filesDir, "captures").apply {
-                if (!exists()) mkdirs()
-            }
-            val videoFile = File(capturesDir, "vid_${System.currentTimeMillis()}.mp4")
-            val files = framesToEncode.map { it.first }
-            val timestamps = framesToEncode.map { it.second }
-            val durationSec = ((timestamps.last() - timestamps.first()).coerceAtLeast(1000L)) / 1000f
-            val avgFps = (files.size / durationSec).toInt().coerceIn(2, 30)
-
-            val outW = minOf(1080, screenWidth).let { if (it % 2 == 0) it else it - 1 }
-            val outH = (outW * screenHeight / screenWidth).let { if (it % 2 == 0) it else it - 1 }
-            val success = withContext(Dispatchers.IO) {
-                FrameVideoEncoder.encodeFramesToMp4(
-                    frameFiles = files,
-                    outputFile = videoFile,
-                    fps = avgFps,
-                    targetWidth = outW,
-                    targetHeight = outH,
-                    frameTimestampsMs = timestamps
-                )
-            }
-
-            withContext(Dispatchers.IO) {
-                tempDir?.deleteRecursively()
-            }
-
-            if (success && videoFile.exists() && videoFile.length() > 0L) {
-                val authority = "$packageName.fileprovider"
-                val uri = androidx.core.content.FileProvider.getUriForFile(applicationContext, authority, videoFile)
-                CaptureStateManager.setLastCapturedVideo(uri)
-                CaptureStateManager.showToast("🎬 Video başarıyla kaydedildi! (Karşı tarafa sıfır bildirim)")
-            } else {
-                CaptureStateManager.updateEncodingVideo(false)
-                CaptureStateManager.showToast("Video kodlanamadı.")
-            }
+        } else {
+            CaptureStateManager.updateEncodingVideo(false)
+            CaptureStateManager.showToast("Video kaydedilemedi.")
         }
     }
 
@@ -586,6 +475,10 @@ class ScreenCaptureService : Service() {
             burstHandlerThread?.quitSafely()
         } catch (ignored: Exception) {}
         burstHandlerThread = null
+        if (isHardwareRecording) {
+            isHardwareRecording = false
+            try { mediaRecorderManager?.stopRecording() } catch (_: Exception) {}
+        }
         burstTempDir?.deleteRecursively()
         synchronized(burstFrames) { burstFrames.clear() }
         CaptureStateManager.updateRecording(isRecording = false, durationSec = 0, frameCount = 0)

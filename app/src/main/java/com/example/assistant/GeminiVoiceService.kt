@@ -331,7 +331,7 @@ class GeminiVoiceService : VoiceInteractionService() {
             resolveScreenDimensions()
         }
 
-        val targetFps = CaptureStateManager.state.value.burstFps.coerceIn(6, 24)
+        val targetFps = CaptureStateManager.state.value.burstFps.coerceIn(6, 60)
         val liveEncoder = LiveVideoEncoder(
             outputFile = videoFile,
             rawWidth = rawW,
@@ -383,7 +383,7 @@ class GeminiVoiceService : VoiceInteractionService() {
                             putBoolean(GeminiVoiceSession.EXTRA_KEEP_SESSION_ALIVE, true)
                         }
                         reusable.show(args, VoiceInteractionSession.SHOW_WITH_SCREENSHOT)
-                        gotFrame = withTimeoutOrNull(280) { deferred.await() } ?: false
+                        gotFrame = withTimeoutOrNull(200) { deferred.await() } ?: false
                     } catch (e: Exception) {
                         Log.w(TAG, "Oturum yeniden kullanım hatası, showSession'a geçiliyor: ${e.message}")
                         gotFrame = false
@@ -401,7 +401,7 @@ class GeminiVoiceService : VoiceInteractionService() {
                         if (activeBurstSession === reusable) {
                             activeBurstSession = null
                         }
-                        withTimeoutOrNull(250) { destroyWaiter.await() }
+                        withTimeoutOrNull(180) { destroyWaiter.await() }
                         continue
                     }
                 } else {
@@ -424,7 +424,7 @@ class GeminiVoiceService : VoiceInteractionService() {
                         destroyWaiter.complete(Unit)
                     }
 
-                    gotFrame = withTimeoutOrNull(600) {
+                    gotFrame = withTimeoutOrNull(550) {
                         deferred.await()
                     } ?: false
                     pendingFrameDeferred = null
@@ -439,7 +439,7 @@ class GeminiVoiceService : VoiceInteractionService() {
                         screenshotOnlyFailures = 0
                     }
 
-                    withTimeoutOrNull(250) { destroyWaiter.await() }
+                    withTimeoutOrNull(180) { destroyWaiter.await() }
                 }
 
                 val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000).toInt()
@@ -454,16 +454,16 @@ class GeminiVoiceService : VoiceInteractionService() {
                 }
 
                 // Kullanıcı tekrar basılı tutana kadar ASLA otomatik durdurma!
-                val currentTargetFps = CaptureStateManager.state.value.burstFps.coerceIn(6, 24)
-                val targetIntervalMs = if (!gotFrame && consecutiveNullFrames >= 3) {
-                    700L
-                } else {
-                    1000L / currentTargetFps
-                }
-                val spent = System.currentTimeMillis() - frameStart
-                val waitMs = targetIntervalMs - spent
-                if (waitMs > 0) {
-                    delay(waitMs)
+                val currentTargetFps = CaptureStateManager.state.value.burstFps.coerceIn(6, 60)
+                if (!gotFrame && consecutiveNullFrames >= 3) {
+                    delay(600L)
+                } else if (currentTargetFps < 30) {
+                    val targetIntervalMs = 1000L / currentTargetFps
+                    val spent = System.currentTimeMillis() - frameStart
+                    val waitMs = targetIntervalMs - spent
+                    if (waitMs > 0) {
+                        delay(waitMs)
+                    }
                 }
             }
         }

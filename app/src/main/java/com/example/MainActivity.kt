@@ -724,8 +724,8 @@ fun ControlPanelTab(
                     Spacer(modifier = Modifier.height(6.dp))
 
                     val fpsRows = listOf(
-                        listOf(6 to "6 FPS (Hafif)", 12 to "12 FPS (Akıcı)"),
-                        listOf(18 to "18 FPS (Yüksek)", 24 to "24 FPS (Maks)")
+                        listOf(12 to "12 FPS (Hafif)", 24 to "24 FPS (Sinema)"),
+                        listOf(30 to "30 FPS (Akıcı)", 60 to "60 FPS (Ultra)")
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         fpsRows.forEach { rowOptions ->
@@ -751,6 +751,14 @@ fun ControlPanelTab(
                             }
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Not: Asistan modu sistem limiti nedeniyle ~3-5 FPS ile sınırlandırılır; gerçek 60 FPS takılmasız kayıt için aşağıdaki Canlı Ekran Servisi donanımsal Surface kullanır.",
+                        fontSize = 10.sp,
+                        color = TextSecondary,
+                        lineHeight = 14.sp
+                    )
 
                     Spacer(modifier = Modifier.height(10.dp))
 

@@ -20,6 +20,7 @@ import androidx.core.content.FileProvider
 import com.example.CaptureEvent
 import com.example.CaptureStateManager
 import com.example.LiveVideoEncoder
+import com.example.RecordingSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -157,7 +158,8 @@ class GeminiVoiceService : VoiceInteractionService() {
                     CaptureStateManager.updateRecording(
                         isRecording = true,
                         durationSec = currentSec,
-                        frameCount = count
+                        frameCount = count,
+                        source = RecordingSource.ASSISTANT
                     )
                 }
                 pendingFrameDeferred?.complete(true)
@@ -200,8 +202,11 @@ class GeminiVoiceService : VoiceInteractionService() {
     private fun observeCaptureEvents() {
         eventJob?.cancel()
         eventJob = CaptureStateManager.events.onEach { event ->
-            val hasMediaProjection = CaptureStateManager.state.value.isServiceRunning &&
-                CaptureStateManager.state.value.isProjectionReady
+            val currentState = CaptureStateManager.state.value
+            val hasMediaProjection = currentState.isServiceRunning && currentState.isProjectionReady
+            val otherSourceRecording = currentState.isRecording &&
+                currentState.recordingSource != RecordingSource.NONE &&
+                currentState.recordingSource != RecordingSource.ASSISTANT
 
             when (event) {
                 is CaptureEvent.TriggerScreenshot -> {
@@ -210,7 +215,7 @@ class GeminiVoiceService : VoiceInteractionService() {
                     }
                 }
                 is CaptureEvent.TriggerStartRecording -> {
-                    if (!hasMediaProjection && !isAssistantBurstRunning) {
+                    if (!hasMediaProjection && !isAssistantBurstRunning && !otherSourceRecording) {
                         startAssistantBurstRecording(initialOwnedBitmap = null)
                     }
                 }
@@ -222,7 +227,7 @@ class GeminiVoiceService : VoiceInteractionService() {
                 is CaptureEvent.TriggerToggleRecording -> {
                     if (isAssistantBurstRunning) {
                         stopAssistantBurstRecording()
-                    } else if (!hasMediaProjection) {
+                    } else if (!hasMediaProjection && !otherSourceRecording) {
                         startAssistantBurstRecording(initialOwnedBitmap = null)
                     }
                 }
@@ -344,7 +349,8 @@ class GeminiVoiceService : VoiceInteractionService() {
         CaptureStateManager.updateRecording(
             isRecording = true,
             durationSec = 0,
-            frameCount = if (initialOwnedBitmap != null) 1 else 0
+            frameCount = if (initialOwnedBitmap != null) 1 else 0,
+            source = RecordingSource.ASSISTANT
         )
 
         vibratePulse(longArrayOf(0, 60, 60, 60))
@@ -449,7 +455,8 @@ class GeminiVoiceService : VoiceInteractionService() {
                     CaptureStateManager.updateRecording(
                         isRecording = true,
                         durationSec = elapsedSec,
-                        frameCount = count
+                        frameCount = count,
+                        source = RecordingSource.ASSISTANT
                     )
                 }
 

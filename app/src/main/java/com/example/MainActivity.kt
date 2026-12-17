@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ScreenShare
+import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FiberManualRecord
@@ -232,13 +233,14 @@ fun MainScreen(
         }
     }
 
-    // Asistan ve izin durumlarını yaşam döngüsüne göre senkronize et
+    // Asistan, erişilebilirlik ve izin durumlarını yaşam döngüsüne göre senkronize et
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasOverlayPermission = Settings.canDrawOverlays(context)
                 CaptureStateManager.loadPrefs(context)
                 CaptureStateManager.updateAssistantActive(GeminiVoiceService.isAssistantDefault(context))
+                CaptureStateManager.updateAccessibilityActive(ScreenAccessibilityService.isServiceEnabled(context))
                 refreshGallery()
             }
         }
@@ -255,6 +257,7 @@ fun MainScreen(
     LaunchedEffect(Unit) {
         CaptureStateManager.loadPrefs(context)
         CaptureStateManager.updateAssistantActive(GeminiVoiceService.isAssistantDefault(context))
+        CaptureStateManager.updateAccessibilityActive(ScreenAccessibilityService.isServiceEnabled(context))
         refreshGallery()
     }
 
@@ -314,6 +317,8 @@ fun MainScreen(
                                 color = TextPrimary
                             )
                             val (statusText, statusColor) = when {
+                                captureState.isRecording && captureState.recordingSource == RecordingSource.ACCESSIBILITY ->
+                                    "● Erişilebilirlik Kaydı (${captureState.recordingFrameCount} kare)" to GeminiRed
                                 captureState.isRecording ->
                                     "● Sessiz Kayıt (${captureState.recordingFrameCount} kare)" to GeminiRed
                                 captureState.isEncodingVideo ->
@@ -322,6 +327,8 @@ fun MainScreen(
                                     "● Asistan + Canlı Servis Aktif" to GeminiGreen
                                 captureState.isAssistantActive ->
                                     "● Asistan Aktif (Sessiz Mod Hazır)" to GeminiGreen
+                                captureState.isAccessibilityActive ->
+                                    "● Erişilebilirlik Modu Aktif (Alternatif)" to GeminiGreen
                                 captureState.isServiceRunning ->
                                     "● Canlı Servis Aktif" to GeminiGreen
                                 else ->
@@ -429,6 +436,26 @@ fun MainScreen(
                     onStopService = {
                         ScreenCaptureService.stopService(context)
                         FloatingOverlayService.stopService(context)
+                    },
+                    onRequestAccessibility = {
+                        try {
+                            Toast.makeText(
+                                context,
+                                "Listeden 'Ekran Yakalama (Alternatif Test)' servisini açın.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            context.startActivity(
+                                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                }
+                            )
+                        } catch (_: Exception) {
+                            Toast.makeText(
+                                context,
+                                "Lütfen Ayarlar > Erişilebilirlik menüsünden servisi açın.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
                     }
                 )
                 1 -> InAppGalleryScreen(
@@ -540,10 +567,14 @@ fun ControlPanelTab(
     onRequestNotification: () -> Unit,
     onToggleFloatingOverlay: () -> Unit,
     onOpenGallery: () -> Unit,
-    onStopService: () -> Unit
+    onStopService: () -> Unit,
+    onRequestAccessibility: () -> Unit
 ) {
     val captureState by CaptureStateManager.state.collectAsState()
-    val canCaptureNow = captureState.isAssistantActive || (captureState.isProjectionReady && captureState.isServiceRunning)
+    val canCaptureNow = captureState.isAssistantActive ||
+        captureState.isAccessibilityActive ||
+        (captureState.isProjectionReady && captureState.isServiceRunning)
+    val isA11yRecording = captureState.isRecording && captureState.recordingSource == RecordingSource.ACCESSIBILITY
 
     LazyColumn(
         modifier = Modifier
@@ -904,7 +935,167 @@ fun ControlPanelTab(
             }
         }
 
-        // 4. Opsiyonel / Gelişmiş Ekran Paylaşımı Modu
+        // 4. Alternatif Test Modu: Erişilebilirlik Servisi (Bildirimsiz)
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = DarkSurface),
+                border = BorderStroke(1.5.dp, if (captureState.isAccessibilityActive) GeminiGreen else GeminiCyan.copy(alpha = 0.65f)),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(GeminiCyan.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AccessibilityNew,
+                                    contentDescription = null,
+                                    tint = GeminiCyan,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "Alternatif: Erişilebilirlik Modu",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Bildirimsiz & Asistan Penceresiz Test",
+                                    fontSize = 11.sp,
+                                    color = GeminiCyan
+                                )
+                            }
+                        }
+
+                        val (a11yBadgeText, a11yBadgeColor) = when {
+                            isA11yRecording -> "🔴 Kaydediyor" to GeminiRed
+                            captureState.isAccessibilityActive -> "● Aktif" to GeminiGreen
+                            else -> "İzin Bekliyor" to GeminiCyan
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(a11yBadgeColor.copy(alpha = 0.2f))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = a11yBadgeText,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = a11yBadgeColor
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Ekran paylaşımı simgesi göstermeden Android 11+ Erişilebilirlik ekran yakalama API'sini kullanır. Test etmek için önce izni verip aşağıdaki özel kayıt butonunu kullanın.",
+                        fontSize = 11.sp,
+                        color = TextSecondary,
+                        lineHeight = 15.sp
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    OutlinedButton(
+                        onClick = onRequestAccessibility,
+                        border = BorderStroke(1.dp, if (captureState.isAccessibilityActive) GeminiGreen else GeminiCyan),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = if (captureState.isAccessibilityActive) GeminiGreen else GeminiCyan
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("accessibility_permission_button")
+                    ) {
+                        Icon(
+                            imageVector = if (captureState.isAccessibilityActive) Icons.Default.CheckCircle else Icons.Default.AccessibilityNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (captureState.isAccessibilityActive) {
+                                "✓ Erişilebilirlik İzni Aktif (Ayarlar)"
+                            } else {
+                                "1. Erişilebilirlik İzni Ver (Ayarları Aç)"
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Button(
+                        onClick = { CaptureStateManager.triggerAccessibilityToggleRecording() },
+                        enabled = captureState.isAccessibilityActive && !captureState.isEncodingVideo && (!captureState.isRecording || isA11yRecording),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isA11yRecording) GeminiRed else GeminiCyan,
+                            contentColor = if (isA11yRecording) Color.White else Color.Black
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("accessibility_record_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isA11yRecording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = when {
+                                captureState.isEncodingVideo -> "MP4 Video Hazırlanıyor..."
+                                isA11yRecording -> {
+                                    val min = captureState.recordingDurationSec / 60
+                                    val sec = captureState.recordingDurationSec % 60
+                                    String.format(
+                                        Locale.US,
+                                        "Erişilebilirlik Kaydını Durdur (%02d:%02d • %d kare)",
+                                        min,
+                                        sec,
+                                        captureState.recordingFrameCount
+                                    )
+                                }
+                                else -> "2. Erişilebilirlik ile Video Kaydını Başlat"
+                            },
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    OutlinedButton(
+                        onClick = { CaptureStateManager.triggerAccessibilityScreenshot() },
+                        enabled = captureState.isAccessibilityActive && !isA11yRecording && !captureState.isEncodingVideo,
+                        border = BorderStroke(1.dp, if (captureState.isAccessibilityActive) GeminiBlue else DarkBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = GeminiBlue),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("accessibility_screenshot_button")
+                    ) {
+                        Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Erişilebilirlik ile Tek Kare Çek (Test)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        // 5. Opsiyonel / Gelişmiş Ekran Paylaşımı Modu
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = DarkSurface),

@@ -93,6 +93,12 @@ class LiveVideoEncoder(
 
     private val readyDeferred = CompletableDeferred<Boolean>()
 
+    suspend fun awaitReady(): Boolean = try {
+        readyDeferred.await()
+    } catch (_: Exception) {
+        false
+    }
+
     fun startAsync(initialSafeBitmap: Bitmap?, initialTimestampMs: Long) {
         encoderScope.launch {
             try {
@@ -272,7 +278,7 @@ class LiveVideoEncoder(
             val polled = if (ptsQueue.isNotEmpty()) {
                 ptsQueue.removeFirst()
             } else {
-                if (lastWrittenPtsUs < 0L) 0L else lastWrittenPtsUs + (1_000_000L / targetFps.coerceIn(6, 30))
+                if (lastWrittenPtsUs < 0L) 0L else lastWrittenPtsUs + (1_000_000L / targetFps.coerceIn(6, 60))
             }
             val safePts = if (lastWrittenPtsUs < 0L) polled else maxOf(polled, lastWrittenPtsUs + 10_000L)
             lastWrittenPtsUs = safePts

@@ -1,11 +1,17 @@
 package com.example
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+enum class AssistantTriggerMode {
+    BURST_VIDEO,
+    SINGLE_SHOT
+}
 
 data class CaptureState(
     val isProjectionReady: Boolean = false,
@@ -16,6 +22,9 @@ data class CaptureState(
     val isEncodingVideo: Boolean = false,
     val recordingDurationSec: Int = 0,
     val recordingFrameCount: Int = 0,
+    val assistantTriggerMode: AssistantTriggerMode = AssistantTriggerMode.BURST_VIDEO,
+    val burstFps: Int = 4,
+    val silentHapticOnly: Boolean = true,
     val lastCapturedImageUri: Uri? = null,
     val lastCapturedVideoUri: Uri? = null,
     val statusMessage: String? = null
@@ -32,6 +41,11 @@ sealed interface CaptureEvent {
 }
 
 object CaptureStateManager {
+    private const val PREFS_NAME = "assistant_capture_prefs"
+    private const val KEY_TRIGGER_MODE = "trigger_mode"
+    private const val KEY_BURST_FPS = "burst_fps"
+    private const val KEY_SILENT_HAPTIC = "silent_haptic_only"
+
     private val _state = MutableStateFlow(CaptureState())
     val state = _state.asStateFlow()
 
@@ -41,6 +55,48 @@ object CaptureStateManager {
     // Store the MediaProjection permission result token
     var projectionResultCode: Int = 0
     var projectionData: Intent? = null
+
+    fun loadPrefs(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val modeName = prefs.getString(KEY_TRIGGER_MODE, AssistantTriggerMode.BURST_VIDEO.name)
+        val mode = try {
+            AssistantTriggerMode.valueOf(modeName ?: AssistantTriggerMode.BURST_VIDEO.name)
+        } catch (e: Exception) {
+            AssistantTriggerMode.BURST_VIDEO
+        }
+        val fps = prefs.getInt(KEY_BURST_FPS, 4).coerceIn(2, 6)
+        val silentHaptic = prefs.getBoolean(KEY_SILENT_HAPTIC, true)
+        _state.value = _state.value.copy(
+            assistantTriggerMode = mode,
+            burstFps = fps,
+            silentHapticOnly = silentHaptic
+        )
+    }
+
+    fun setAssistantTriggerMode(context: Context, mode: AssistantTriggerMode) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_TRIGGER_MODE, mode.name)
+            .apply()
+        _state.value = _state.value.copy(assistantTriggerMode = mode)
+    }
+
+    fun setBurstFps(context: Context, fps: Int) {
+        val safeFps = fps.coerceIn(2, 6)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_BURST_FPS, safeFps)
+            .apply()
+        _state.value = _state.value.copy(burstFps = safeFps)
+    }
+
+    fun setSilentHapticOnly(context: Context, silentOnly: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_SILENT_HAPTIC, silentOnly)
+            .apply()
+        _state.value = _state.value.copy(silentHapticOnly = silentOnly)
+    }
 
     fun setProjectionPermission(resultCode: Int, data: Intent?) {
         projectionResultCode = resultCode
@@ -119,3 +175,4 @@ object CaptureStateManager {
         _events.tryEmit(CaptureEvent.ShowToast(message))
     }
 }
+

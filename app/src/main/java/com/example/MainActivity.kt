@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ScreenShare
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FiberManualRecord
@@ -44,19 +45,24 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.ScreenShare
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Tab
@@ -231,6 +237,7 @@ fun MainScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasOverlayPermission = Settings.canDrawOverlays(context)
+                CaptureStateManager.loadPrefs(context)
                 CaptureStateManager.updateAssistantActive(GeminiVoiceService.isAssistantDefault(context))
                 refreshGallery()
             }
@@ -246,6 +253,7 @@ fun MainScreen(
     }
 
     LaunchedEffect(Unit) {
+        CaptureStateManager.loadPrefs(context)
         CaptureStateManager.updateAssistantActive(GeminiVoiceService.isAssistantDefault(context))
         refreshGallery()
     }
@@ -580,14 +588,13 @@ fun ControlPanelTab(
                                     color = TextPrimary
                                 )
                                 Text(
-                                    text = "Ekran Paylaşımı Olmadan Sessiz Fotoğraf & Video",
+                                    text = "Ekran Paylaşımı Olmadan Ardışık Kare Video",
                                     fontSize = 11.sp,
                                     color = GeminiCyan
                                 )
                             }
                         }
 
-                        // Durum Rozeti
                         val (badgeText, badgeColor) = when {
                             captureState.isRecording -> "🔴 Kayıt Sürüyor" to GeminiRed
                             captureState.isEncodingVideo -> "⏳ MP4 İşleniyor" to GeminiCyan
@@ -613,7 +620,7 @@ fun ControlPanelTab(
                     Spacer(modifier = Modifier.height(14.dp))
 
                     Text(
-                        text = "Tıpkı Gemini Asistan gibi ekranı doğrudan Asistan bağlamından izler. Ekran paylaşımı uyarısı vermeden sessizce fotoğraf ve ardışık karelerden MP4 video kaydeder; tüm dosyalar gizli uygulama galerisinde saklanır.",
+                        text = "Ekran paylaşımı (MediaProjection) kullanmadığı için sohbet uygulamalarına bildirim göndermez. Güç tuşuna basılı tuttuğunuzda Asistan üzerinden arka arkaya kareler yakalar ve MP4 videoya çevirir.",
                         fontSize = 12.sp,
                         color = TextSecondary,
                         lineHeight = 16.sp
@@ -621,7 +628,6 @@ fun ControlPanelTab(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // 1. Buton: Varsayılan Asistan Olarak Ata
                     Button(
                         onClick = {
                             try {
@@ -655,42 +661,23 @@ fun ControlPanelTab(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (captureState.isAssistantActive) "✓ 1. Varsayılan Asistan Aktif (Sessiz Mod)" else "1. Varsayılan Asistan Olarak Ata (Zorunlu)",
+                            text = if (captureState.isAssistantActive) "✓ Varsayılan Asistan Aktif (Sıfır Bildirim)" else "1. Varsayılan Asistan Olarak Ata (Zorunlu)",
                             fontWeight = FontWeight.Bold
                         )
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
-
-                    // 2. Buton: İsteğe Bağlı Ekran Video Kaydı İzni (MediaProjection)
-                    Button(
-                        onClick = onRequestMediaProjection,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (captureState.isProjectionReady) DarkSurfaceVariant else GeminiBlue,
-                            contentColor = if (captureState.isProjectionReady) GeminiGreen else Color.White
-                        ),
-                        border = if (captureState.isProjectionReady) BorderStroke(1.dp, GeminiGreen) else null,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("projection_permission_button")
-                    ) {
-                        Icon(
-                            imageVector = if (captureState.isProjectionReady) Icons.Default.CheckCircle else Icons.Default.ScreenShare,
-                            contentDescription = null,
-                            tint = if (captureState.isProjectionReady) GeminiGreen else Color.White,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (captureState.isProjectionReady) "✓ Canlı Ekran Servisi Hazır (5 FPS)" else "2. İsteğe Bağlı: Yüksek Hızlı Ekran İzni",
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    Text(
+                        text = "İpucu: Asistan ayarlarında bu uygulamayı seçin ve 'Ekran görüntüsü kullan' seçeneğinin açık olduğundan emin olun.",
+                        fontSize = 11.sp,
+                        color = TextSecondary,
+                        lineHeight = 15.sp
+                    )
                 }
             }
         }
 
-        // 2. Güç Tuşu Kullanım Kılavuzu Kartı (Atama Şeması)
+        // 2. Basılı Tutunca (Güç Tuşu) Mod Seçimi & FPS Ayarları
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = DarkSurface),
@@ -699,37 +686,98 @@ fun ControlPanelTab(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "⚡ Güç Tuşu Eylem Atamaları",
+                        text = "⚡ Güç Tuşuna Basılı Tutunca Ne Olsun?",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                    ActionRuleItem(
-                        badge = "2 KEZ HIZLICA BAS",
-                        badgeColor = GeminiPurple,
-                        title = "Sessiz Ekran Videosunu Başlatır / Durdurur",
-                        description = "Güç tuşuna 2 kez hızlıca basın. Ekran paylaşımı uyarısı açmadan Asistan kareleri üzerinden sessizce video kaydetmeye başlar; tekrar 2 kez basınca MP4 video olarak galeriye kaydeder."
+                    TriggerModeOptionCard(
+                        selected = captureState.assistantTriggerMode == AssistantTriggerMode.BURST_VIDEO,
+                        title = "🎥 Ardışık Kare Video (Başlat / Durdur)",
+                        description = "Güç tuşuna 1 kez basılı tuttuğunuzda sessizce ardışık kareler almaya başlar; tekrar basılı tutunca durdurur ve MP4 videoya dönüştürür.",
+                        accentColor = GeminiPurple,
+                        testTag = "mode_burst_video",
+                        onClick = { CaptureStateManager.setAssistantTriggerMode(context, AssistantTriggerMode.BURST_VIDEO) }
                     )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    TriggerModeOptionCard(
+                        selected = captureState.assistantTriggerMode == AssistantTriggerMode.SINGLE_SHOT,
+                        title = "📸 Tek Fotoğraf (2x Hızlı Güç = Video)",
+                        description = "1 kez basılı tutunca tek fotoğraf alır. Güç tuşuna hızlıca 2 kez basınca sessiz kare video kaydını başlatıp durdurur.",
+                        accentColor = GeminiCyan,
+                        testTag = "mode_single_shot",
+                        onClick = { CaptureStateManager.setAssistantTriggerMode(context, AssistantTriggerMode.SINGLE_SHOT) }
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Text(
+                        text = "Kare Yakalama Hızı (Ekranı Kasmadan Akıcı Video)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            3 to "3 FPS (Hafif)",
+                            4 to "4 FPS (Dengeli)",
+                            5 to "5 FPS (Akıcı)"
+                        ).forEach { (fps, label) ->
+                            FilterChip(
+                                selected = captureState.burstFps == fps,
+                                onClick = { CaptureStateManager.setBurstFps(context, fps) },
+                                label = { Text(label, fontSize = 11.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = GeminiCyan.copy(alpha = 0.2f),
+                                    selectedLabelColor = GeminiCyan,
+                                    labelColor = TextSecondary
+                                )
+                            )
+                        }
+                    }
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    ActionRuleItem(
-                        badge = "1 KEZ BASILI TUT",
-                        badgeColor = GeminiCyan,
-                        title = "Tek Kare Ekran Görüntüsü Alır",
-                        description = "Güç tuşuna 1 kez basılı tutun (Gemini Asistan). Tek bir sessiz anlık ekran görüntüsü alır ve uygulama içi gizli galeriye kaydeder."
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    ActionRuleItem(
-                        badge = "GALERİYE AKTAR",
-                        badgeColor = GeminiGreen,
-                        title = "Fotoğraf ve Videoları Telefona Aktarma",
-                        description = "Galeri sekmesindeki 'Galeriye Aktar' veya 'Tümünü Aktar' tuşu ile fotoğrafları ve videoları istediğiniz an telefonun genel Galerisine aktarabilirsiniz."
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = Icons.Default.Vibration,
+                                contentDescription = null,
+                                tint = if (captureState.silentHapticOnly) GeminiGreen else TextSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(text = "Kayıtta Ekranda Yazı Çıkmasın", color = TextPrimary, fontSize = 13.sp)
+                                Text(
+                                    text = if (captureState.silentHapticOnly) "Sadece gizli titreşimle başlat/bitir sinyali verir" else "Ekranda kısa durum mesajı gösterir",
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = captureState.silentHapticOnly,
+                            onCheckedChange = { CaptureStateManager.setSilentHapticOnly(context, it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.Black,
+                                checkedTrackColor = GeminiGreen
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -743,7 +791,7 @@ fun ControlPanelTab(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Hızlı Eylemler",
+                        text = "Hızlı Eylemler & Galeri",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = TextPrimary
@@ -751,42 +799,6 @@ fun ControlPanelTab(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Ses Kaydı Ayarı (Yalnızca Canlı Servis Modunda)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(
-                                imageVector = Icons.Default.Mic,
-                                contentDescription = null,
-                                tint = if (includeAudio) GeminiCyan else TextSecondary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text(text = "Mikrofon Sesi (Canlı Mod)", color = TextPrimary, fontSize = 14.sp)
-                                Text(
-                                    text = if (includeAudio) "Canlı servis videosuna mikrofon sesi eklenir" else "Tamamen sessiz kayıt",
-                                    fontSize = 11.sp,
-                                    color = TextSecondary
-                                )
-                            }
-                        }
-                        Switch(
-                            checked = includeAudio,
-                            onCheckedChange = onToggleAudio,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.Black,
-                                checkedTrackColor = GeminiCyan
-                            )
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    // Anlık Screenshot
                     Button(
                         onClick = { CaptureStateManager.triggerScreenshot() },
                         enabled = canCaptureNow,
@@ -797,17 +809,11 @@ fun ControlPanelTab(
                     ) {
                         Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            if (captureState.isProjectionReady && captureState.isServiceRunning)
-                                "Anlık Ekran Görüntüsü Al (Canlı)"
-                            else
-                                "Sessiz Ekran Görüntüsü Al (Asistan)"
-                        )
+                        Text("Sessiz Ekran Görüntüsü Al")
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // Video Kayıt Butonu
                     Button(
                         onClick = { CaptureStateManager.triggerToggleRecording() },
                         enabled = (canCaptureNow || captureState.isRecording) && !captureState.isEncodingVideo,
@@ -832,14 +838,13 @@ fun ControlPanelTab(
                                     val sec = captureState.recordingDurationSec % 60
                                     String.format(Locale.US, "Kaydı Durdur (%02d:%02d • %d kare)", min, sec, captureState.recordingFrameCount)
                                 }
-                                else -> "Sessiz Ekran Videosu Başlat"
+                                else -> "Sessiz Kare Video Kaydını Başlat"
                             }
                         )
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // Yüzen Gemini Bandı Aç/Kapat + Uygulama İçi Galeriye Git
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -880,19 +885,156 @@ fun ControlPanelTab(
                             Text("Galeriyi Aç ($recentCapturesCount)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
+                }
+            }
+        }
+
+        // 4. Opsiyonel / Gelişmiş Ekran Paylaşımı Modu
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = DarkSurface),
+                border = BorderStroke(1.dp, DarkBorder),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = "İsteğe Bağlı: Canlı Ekran Yakalama Servisi",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Not: Bu seçenek Android Ekran Paylaşımı (MediaProjection) kullanır; bazı sohbet uygulamaları ekran paylaşımını algılayabilir. Bildirim gitmemesi için yukarıdaki Asistan modunu kullanın.",
+                        fontSize = 11.sp,
+                        color = TextSecondary,
+                        lineHeight = 15.sp
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = Icons.Default.Mic,
+                                contentDescription = null,
+                                tint = if (includeAudio) GeminiCyan else TextSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(text = "Mikrofon Sesi (Canlı Mod)", color = TextPrimary, fontSize = 13.sp)
+                                Text(
+                                    text = if (includeAudio) "Canlı serviste ses kaydedilir" else "Sessiz kayıt",
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = includeAudio,
+                            onCheckedChange = onToggleAudio,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.Black,
+                                checkedTrackColor = GeminiCyan
+                            )
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedButton(
+                        onClick = onRequestMediaProjection,
+                        border = BorderStroke(1.dp, if (captureState.isProjectionReady) GeminiGreen else DarkBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = if (captureState.isProjectionReady) GeminiGreen else TextPrimary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("projection_permission_button")
+                    ) {
+                        Icon(
+                            imageVector = if (captureState.isProjectionReady) Icons.Default.CheckCircle else Icons.AutoMirrored.Filled.ScreenShare,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (captureState.isProjectionReady) "✓ Canlı Ekran Servisi Aktif" else "Canlı Ekran Servisini Başlat (Opsiyonel)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
 
                     if (captureState.isServiceRunning || captureState.isOverlayActive) {
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
                         OutlinedButton(
                             onClick = onStopService,
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = GeminiRed),
                             border = BorderStroke(1.dp, GeminiRed),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Canlı Servisi ve Bandı Durdur")
+                            Text("Canlı Servisi ve Bandı Durdur", fontSize = 12.sp)
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TriggerModeOptionCard(
+    selected: Boolean,
+    title: String,
+    description: String,
+    accentColor: Color,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        color = if (selected) accentColor.copy(alpha = 0.14f) else DarkSurfaceVariant,
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) accentColor else DarkBorder
+        ),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            RadioButton(
+                selected = selected,
+                onClick = null,
+                colors = RadioButtonDefaults.colors(
+                    selectedColor = accentColor,
+                    unselectedColor = TextSecondary
+                )
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = description,
+                    color = TextSecondary,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp
+                )
             }
         }
     }

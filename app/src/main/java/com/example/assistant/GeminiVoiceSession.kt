@@ -15,6 +15,7 @@ import android.service.voice.VoiceInteractionSession
 import android.util.Log
 import android.view.View
 import android.view.WindowManager
+import com.example.AssistantTriggerMode
 import com.example.CaptureStateManager
 import com.example.FrameCaptureHelper
 
@@ -22,11 +23,10 @@ import com.example.FrameCaptureHelper
  * GeminiVoiceSession
  *
  * Android Dijital Asistan oturumu:
- * - Tamamen saydam, 0x0 ve dokunmayı engellemeyen pencere ile ekranda parlama yapmaz.
- * - Asistan burst video kaydı modunda yakalanan her kareyi sessizce GeminiVoiceService'e aktarır.
- * - Manuel asistan tetiklemesinde:
- *   - 1 kez tetikleme -> Sessiz ekran görüntüsü
- *   - Kayıt sırasında tetikleme veya kısa sürede 2. tetikleme -> Sessiz video kaydını başlat/durdur
+ * - Tamamen saydam, 0x0 ve dokunmayı engellemeyen (onComputeInsets empty region) pencere.
+ * - BURST_VIDEO modunda: 1 kez güç tuşuna basılı tutunca ilk kareyi alıp ardışık kare kaydını
+ *   başlatır; tekrar basılı tutunca kaydı durdurup MP4 videoya dönüştürür.
+ * - SINGLE_SHOT modunda: 1 kez basılı tutunca tek fotoğraf, arka arkaya tetiklemede video alır.
  */
 class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
 
@@ -91,8 +91,18 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
         }
     }
 
+    override fun onComputeInsets(outInsets: Insets?) {
+        super.onComputeInsets(outInsets)
+        outInsets?.let {
+            it.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+            it.touchableRegion.setEmpty()
+        }
+    }
+
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
+        CaptureStateManager.loadPrefs(context.applicationContext)
+
         isBurstFrameSession = args?.getBoolean(EXTRA_BURST_FRAME, false) == true
         isSingleOverlayShotSession = args?.getBoolean(EXTRA_SINGLE_OVERLAY_SHOT, false) == true
 
@@ -101,19 +111,28 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
             return
         }
 
-        val now = System.currentTimeMillis()
-        val isRecording = CaptureStateManager.state.value.isRecording
-
-        if (isRecording) {
+        val currentState = CaptureStateManager.state.value
+        if (currentState.isRecording) {
             CaptureStateManager.triggerStopRecording()
-            vibratePulse(context, longArrayOf(0, 100, 80, 100))
+            vibratePulse(context, longArrayOf(0, 140))
             finish()
             return
         }
 
+        if (currentState.isEncodingVideo) {
+            finish()
+            return
+        }
+
+        // BURST_VIDEO modunda onHandleScreenshot() içinde ilk kare alınarak burst başlatılır
+        if (currentState.assistantTriggerMode == AssistantTriggerMode.BURST_VIDEO) {
+            return
+        }
+
+        // SINGLE_SHOT modunda kısa sürede 2. tetikleme video başlatır
+        val now = System.currentTimeMillis()
         val timeSinceTrigger = now - lastTriggerTime
         if (timeSinceTrigger in 100..3500) {
-            // Kısa sürede 2. tetikleme -> Sessiz Asistan Video Kaydını Başlat
             lastTriggerTime = 0L
             pendingScreenshotRunnable?.let { mainHandler.removeCallbacks(it) }
             pendingScreenshotRunnable = null
@@ -145,7 +164,9 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
                 if (uri != null) {
                     vibratePulse(context, longArrayOf(0, 70))
                     CaptureStateManager.notifyCaptureResult(uri)
-                    CaptureStateManager.showToast("📸 Ekran görüntüsü gizlice kaydedildi!")
+                    if (!CaptureStateManager.state.value.silentHapticOnly) {
+                        CaptureStateManager.showToast("📸 Ekran görüntüsü gizlice kaydedildi!")
+                    }
                 } else {
                     CaptureStateManager.notifyCaptureResult(null)
                 }
@@ -158,17 +179,28 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
         }
 
         if (screenshot == null) {
+            if (CaptureStateManager.state.value.assistantTriggerMode == AssistantTriggerMode.BURST_VIDEO) {
+                CaptureStateManager.showToast("⚠️ Asistan ekran görüntüsü alamadı. Ayarlar > Varsayılan Asistan > Ekran görüntüsü kullan iznini açın.")
+            }
             finish()
             return
         }
 
-        if (CaptureStateManager.state.value.isRecording) {
+        val currentState = CaptureStateManager.state.value
+        if (currentState.isRecording) {
             GeminiVoiceService.onAssistantBurstFrame(context.applicationContext, screenshot)
             finish()
             return
         }
 
-        // Güvenli kopya oluşturup 750ms içinde ikinci tetikleme gelmezse kaydet
+        // Basılı tutunca ardışık kare video modu: ilk kareyi alır almaz sessiz video kaydını başlat!
+        if (currentState.assistantTriggerMode == AssistantTriggerMode.BURST_VIDEO) {
+            GeminiVoiceService.startBurstWithInitialFrame(context.applicationContext, screenshot)
+            finish()
+            return
+        }
+
+        // Tek fotoğraf modu: güvenli kopya oluşturup 650ms içinde ikinci tetikleme gelmezse kaydet
         val appCtx = context.applicationContext
         val safeBitmap = screenshot.copy(screenshot.config ?: Bitmap.Config.ARGB_8888, false)
         pendingScreenshotRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -179,7 +211,9 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
                 if (uri != null) {
                     vibratePulse(appCtx, longArrayOf(0, 70))
                     CaptureStateManager.notifyCaptureResult(uri)
-                    CaptureStateManager.showToast("📸 Ekran görüntüsü gizlice kaydedildi!")
+                    if (!CaptureStateManager.state.value.silentHapticOnly) {
+                        CaptureStateManager.showToast("📸 Ekran görüntüsü gizlice kaydedildi!")
+                    }
                 }
             }
             safeBitmap.recycle()
@@ -187,7 +221,8 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
         }
 
         pendingScreenshotRunnable = runnable
-        mainHandler.postDelayed(runnable, 750)
+        mainHandler.postDelayed(runnable, 650)
         finish()
     }
 }
+

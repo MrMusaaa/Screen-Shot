@@ -116,12 +116,20 @@ class ScreenCaptureService : Service() {
         mediaRecorderManager = MediaRecorderManager(this)
         registerPowerButtonReceiver()
 
-        // Dinleyici: CaptureStateManager üzerindeki aksiyonları dinle
+        // Dinleyici: CaptureStateManager üzerindeki aksiyonları dinle (yalnızca MediaProjection aktifse)
         CaptureStateManager.events.onEach { event ->
-            when (event) {
-                is CaptureEvent.TriggerScreenshot -> takeScreenshot()
-                is CaptureEvent.TriggerToggleRecording -> toggleRecording()
-                else -> {}
+            if (mediaProjection != null) {
+                when (event) {
+                    is CaptureEvent.TriggerScreenshot -> takeScreenshot()
+                    is CaptureEvent.TriggerToggleRecording -> toggleRecording()
+                    is CaptureEvent.TriggerStartRecording -> {
+                        if (!CaptureStateManager.state.value.isRecording) startRecording()
+                    }
+                    is CaptureEvent.TriggerStopRecording -> {
+                        if (CaptureStateManager.state.value.isRecording) stopRecording()
+                    }
+                    else -> {}
+                }
             }
         }.launchIn(serviceScope)
 
@@ -133,9 +141,6 @@ class ScreenCaptureService : Service() {
         }?.launchIn(serviceScope)
     }
 
-    private var powerPressCount = 0
-    private var lastPowerPressTime = 0L
-
     private fun registerPowerButtonReceiver() {
         if (powerButtonReceiver != null) return
         val filter = IntentFilter().apply {
@@ -144,31 +149,21 @@ class ScreenCaptureService : Service() {
         }
         powerButtonReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
+                // Varsayılan Asistan aktifse güç tuşu olayını GeminiVoiceService yönetir
+                if (CaptureStateManager.state.value.isAssistantActive || mediaProjection == null) return
+
                 val now = System.currentTimeMillis()
-                val action = intent?.action ?: return
-
-                if (action == Intent.ACTION_SCREEN_OFF) {
-                    lastScreenOffTime = now
-                    powerPressCount++
-                    lastPowerPressTime = now
-                } else if (action == Intent.ACTION_SCREEN_ON) {
-                    powerPressCount++
-                    val diff = now - lastScreenOffTime
-                    lastPowerPressTime = now
-
-                    // Ekran hızlıca kapandı ve açıldı (1 güç tuşu döngüsü veya 2. tıklama)
-                    Log.d(TAG, "⚡ Güç tuşu aktivitesi algılandı: count=$powerPressCount, diff=${diff}ms")
-                }
-
-                // 2 kez güç tuşuna basıldığında ekran durumu değişir (OFF -> ON veya hızlı basışlar)
-                // 1500ms içerisinde 2 kez durum değişimi veya kapandı-açıldı = Çift Basış!
-                if (powerPressCount >= 2 || (now - lastScreenOffTime in 80..1800)) {
-                    val timeDiff = now - lastPowerPressTime
-                    if (timeDiff < 2000) {
-                        powerPressCount = 0
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        lastScreenOffTime = now
+                    }
+                    Intent.ACTION_SCREEN_ON -> {
+                        val diff = now - lastScreenOffTime
                         lastScreenOffTime = 0L
-                        Log.d(TAG, "⚡ Güç tuşuna 2 kez basıldı -> Video Kaydını Değiştir (Başlat / Durdur)")
-                        toggleRecording()
+                        if (diff in 80..2000) {
+                            Log.d(TAG, "⚡ Güç tuşuna 2 kez hızlı basıldı (${diff}ms) -> Video Kaydını Değiştir")
+                            toggleRecording()
+                        }
                     }
                 }
             }

@@ -67,13 +67,15 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
     private var handledScreenshot = false
 
     override fun onCreate() {
-        super.onCreate()
         setTheme(android.R.style.Theme_Translucent_NoTitleBar)
+        setUiEnabled(false)
+        super.onCreate()
         try {
             window?.window?.apply {
                 setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
                 setDimAmount(0f)
                 setWindowAnimations(0)
+                attributes = attributes?.apply { alpha = 0f }
                 addFlags(
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                         WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -82,6 +84,11 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
                 setLayout(0, 0)
             }
         } catch (ignored: Exception) {}
+    }
+
+    override fun onPrepareShow(args: Bundle?, showFlags: Int) {
+        setUiEnabled(false)
+        super.onPrepareShow(args, showFlags)
     }
 
     override fun onCreateContentView(): View {
@@ -101,6 +108,7 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
     }
 
     override fun onShow(args: Bundle?, showFlags: Int) {
+        setUiEnabled(false)
         super.onShow(args, showFlags)
 
         handledScreenshot = false

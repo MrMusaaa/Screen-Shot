@@ -378,8 +378,8 @@ class ScreenCaptureService : Service() {
             burstTempDir = tempDir
             synchronized(burstFrames) { burstFrames.clear() }
 
-            val targetWidth = 720
-            val targetHeight = (720 * screenHeight / screenWidth).let { if (it % 2 == 0) it else it - 1 }
+            val targetWidth = minOf(1080, screenWidth).let { if (it % 2 == 0) it else it - 1 }
+            val targetHeight = (targetWidth * screenHeight / screenWidth).let { if (it % 2 == 0) it else it - 1 }
             val captureDensity = (screenDensity * targetWidth / screenWidth)
 
             val handlerThread = HandlerThread("BurstCaptureThread").apply { start() }
@@ -444,7 +444,7 @@ class ScreenCaptureService : Service() {
 
                         val frameFile = File(tempDir, String.format(Locale.US, "frame_%05d.jpg", frameIndex++))
                         FileOutputStream(frameFile).use { out ->
-                            cleanBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                            cleanBitmap.compress(Bitmap.CompressFormat.JPEG, 93, out)
                         }
                         cleanBitmap.recycle()
                         val totalCount = synchronized(burstFrames) {
@@ -546,13 +546,15 @@ class ScreenCaptureService : Service() {
             val durationSec = ((timestamps.last() - timestamps.first()).coerceAtLeast(1000L)) / 1000f
             val avgFps = (files.size / durationSec).toInt().coerceIn(2, 30)
 
+            val outW = minOf(1080, screenWidth).let { if (it % 2 == 0) it else it - 1 }
+            val outH = (outW * screenHeight / screenWidth).let { if (it % 2 == 0) it else it - 1 }
             val success = withContext(Dispatchers.IO) {
                 FrameVideoEncoder.encodeFramesToMp4(
                     frameFiles = files,
                     outputFile = videoFile,
                     fps = avgFps,
-                    targetWidth = 720,
-                    targetHeight = (720 * screenHeight / screenWidth).let { if (it % 2 == 0) it else it - 1 },
+                    targetWidth = outW,
+                    targetHeight = outH,
                     frameTimestampsMs = timestamps
                 )
             }

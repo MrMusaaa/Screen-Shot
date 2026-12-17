@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Rect
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -60,7 +61,8 @@ object FrameVideoEncoder {
         val rawW = if (boundsOpts.outWidth > 0) boundsOpts.outWidth else targetWidth
         val rawH = if (boundsOpts.outHeight > 0) boundsOpts.outHeight else targetHeight
 
-        val scaledShort = 720
+        val maxShortEdge = 1080
+        val scaledShort = minOf(maxShortEdge, minOf(rawW, rawH))
         val (computedW, computedH) = if (rawW <= rawH) {
             scaledShort to ((scaledShort.toFloat() * rawH / rawW).toInt())
         } else {
@@ -95,7 +97,7 @@ object FrameVideoEncoder {
         var muxerStarted = false
 
         try {
-            val bitrate = if (safeFps >= 10) 3_500_000 else 2_400_000
+            val bitrate = if (minOf(width, height) >= 900) 8_000_000 else if (safeFps >= 10) 4_500_000 else 3_000_000
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
@@ -165,6 +167,7 @@ object FrameVideoEncoder {
             }
 
             val destRect = Rect(0, 0, width, height)
+            val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
             for ((file, _) in validPairs) {
                 val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: continue
@@ -181,7 +184,7 @@ object FrameVideoEncoder {
 
                     try {
                         canvas.drawColor(Color.BLACK)
-                        canvas.drawBitmap(bitmap, null, destRect, null)
+                        canvas.drawBitmap(bitmap, null, destRect, drawPaint)
                     } finally {
                         inputSurface.unlockCanvasAndPost(canvas)
                     }

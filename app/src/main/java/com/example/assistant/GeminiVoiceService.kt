@@ -115,16 +115,15 @@ class GeminiVoiceService : VoiceInteractionService() {
 
         private fun createScaledCopy(bitmap: Bitmap): Bitmap? {
             return try {
-                val targetW = 720
-                val targetH = ((targetW.toFloat() * bitmap.height / bitmap.width).toInt())
-                    .let { if (it % 2 == 0) it else it - 1 }
-                    .coerceAtLeast(2)
-
-                val useFilter = CaptureStateManager.state.value.burstFps < 18
-                if (bitmap.width != targetW) {
-                    Bitmap.createScaledBitmap(bitmap, targetW, targetH, useFilter)
-                } else {
+                val maxShortEdge = 1080
+                if (bitmap.width <= maxShortEdge) {
                     bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                } else {
+                    val targetW = maxShortEdge
+                    val targetH = ((targetW.toFloat() * bitmap.height / bitmap.width).toInt())
+                        .let { if (it % 2 == 0) it else it - 1 }
+                        .coerceAtLeast(2)
+                    Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Bitmap ölçekleme hatası: ${e.message}", e)
@@ -141,7 +140,7 @@ class GeminiVoiceService : VoiceInteractionService() {
             val writeJob = ioScope.launch {
                 try {
                     FileOutputStream(frameFile).use { out ->
-                        ownedScaledBitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                        ownedScaledBitmap.compress(Bitmap.CompressFormat.JPEG, 93, out)
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Kare diske yazılamadı: ${e.message}", e)
@@ -203,6 +202,11 @@ class GeminiVoiceService : VoiceInteractionService() {
     override fun onReady() {
         super.onReady()
         activeInstance = this
+        // Sistem Asistan kenar/köşe parlama efektini kapat (Android 16+ / destekleyen cihazlar)
+        try {
+            javaClass.getMethod("setInvocationEffectEnabled", Boolean::class.javaPrimitiveType)
+                .invoke(this, false)
+        } catch (_: Throwable) {}
         CaptureStateManager.loadPrefs(applicationContext)
         CaptureStateManager.updateAssistantActive(true)
         registerPowerButtonReceiver()
@@ -338,20 +342,28 @@ class GeminiVoiceService : VoiceInteractionService() {
             }
             delay(15)
 
+            // Önce sadece SHOW_WITH_SCREENSHOT dene (yandan sistem animasyonu ve AssistStructure yükünü tetiklemez);
+            // cihaz null döndürürse otomatik SHOW_WITH_ASSIST ekleyerek uyumluluğu koru.
+            var useAssistFlag = false
+            var screenshotOnlyFailures = 0
+
             while (isActive && isAssistantBurstRunning) {
                 val frameStart = System.currentTimeMillis()
                 val deferred = CompletableDeferred<Boolean>()
                 pendingFrameDeferred = deferred
                 val destroyWaiter = prepareForNextSession()
 
+                val showFlags = if (useAssistFlag) {
+                    VoiceInteractionSession.SHOW_WITH_ASSIST or VoiceInteractionSession.SHOW_WITH_SCREENSHOT
+                } else {
+                    VoiceInteractionSession.SHOW_WITH_SCREENSHOT
+                }
+
                 try {
                     val args = Bundle().apply {
                         putBoolean(GeminiVoiceSession.EXTRA_BURST_FRAME, true)
                     }
-                    showSession(
-                        args,
-                        VoiceInteractionSession.SHOW_WITH_ASSIST or VoiceInteractionSession.SHOW_WITH_SCREENSHOT
-                    )
+                    showSession(args, showFlags)
                 } catch (e: Exception) {
                     Log.e(TAG, "showSession hatası: ${e.message}")
                     deferred.complete(false)
@@ -362,6 +374,16 @@ class GeminiVoiceService : VoiceInteractionService() {
                     deferred.await()
                 } ?: false
                 pendingFrameDeferred = null
+
+                if (!gotFrame && !useAssistFlag) {
+                    screenshotOnlyFailures++
+                    if (screenshotOnlyFailures >= 2) {
+                        useAssistFlag = true
+                        consecutiveNullFrames = 0
+                    }
+                } else if (gotFrame) {
+                    screenshotOnlyFailures = 0
+                }
 
                 // Bir sonraki showSession öncesi oturumun tamamen kapanmasını bekle
                 withTimeoutOrNull(250) { destroyWaiter.await() }

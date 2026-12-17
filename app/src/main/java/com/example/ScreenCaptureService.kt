@@ -396,7 +396,8 @@ class ScreenCaptureService : Service() {
 
             var frameIndex = 0
             var lastCaptureTime = 0L
-            val frameIntervalMs = 200L // 5 FPS
+            val targetFps = CaptureStateManager.state.value.burstFps.coerceIn(6, 24)
+            val frameIntervalMs = 1000L / targetFps
 
             imageReader.setOnImageAvailableListener({ reader ->
                 if (!CaptureStateManager.state.value.isRecording) return@setOnImageAvailableListener
@@ -543,7 +544,7 @@ class ScreenCaptureService : Service() {
             val files = framesToEncode.map { it.first }
             val timestamps = framesToEncode.map { it.second }
             val durationSec = ((timestamps.last() - timestamps.first()).coerceAtLeast(1000L)) / 1000f
-            val avgFps = (files.size / durationSec).toInt().coerceIn(2, 10)
+            val avgFps = (files.size / durationSec).toInt().coerceIn(2, 30)
 
             val success = withContext(Dispatchers.IO) {
                 FrameVideoEncoder.encodeFramesToMp4(

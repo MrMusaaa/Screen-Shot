@@ -77,7 +77,8 @@ class GeminiVoiceService : VoiceInteractionService() {
 
         private val burstFrames = mutableListOf<Pair<File, Long>>()
         private val pendingWriteJobs = mutableListOf<Job>()
-        private val ioScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+        private val ioScope = CoroutineScope(Dispatchers.IO.limitedParallelism(2) + SupervisorJob())
 
         fun isAssistantDefault(context: Context): Boolean {
             return try {
@@ -119,8 +120,9 @@ class GeminiVoiceService : VoiceInteractionService() {
                     .let { if (it % 2 == 0) it else it - 1 }
                     .coerceAtLeast(2)
 
+                val useFilter = CaptureStateManager.state.value.burstFps < 18
                 if (bitmap.width != targetW) {
-                    Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+                    Bitmap.createScaledBitmap(bitmap, targetW, targetH, useFilter)
                 } else {
                     bitmap.copy(Bitmap.Config.ARGB_8888, false)
                 }
@@ -139,7 +141,7 @@ class GeminiVoiceService : VoiceInteractionService() {
             val writeJob = ioScope.launch {
                 try {
                     FileOutputStream(frameFile).use { out ->
-                        ownedScaledBitmap.compress(Bitmap.CompressFormat.JPEG, 84, out)
+                        ownedScaledBitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Kare diske yazılamadı: ${e.message}", e)
@@ -332,9 +334,9 @@ class GeminiVoiceService : VoiceInteractionService() {
             // Önceki Asistan oturumunun tamamen kapanmasını bekle
             val pendingDestroy = sessionDestroyedDeferred
             if (pendingDestroy != null) {
-                withTimeoutOrNull(450) { pendingDestroy.await() }
+                withTimeoutOrNull(300) { pendingDestroy.await() }
             }
-            delay(80)
+            delay(15)
 
             while (isActive && isAssistantBurstRunning) {
                 val frameStart = System.currentTimeMillis()
@@ -356,13 +358,13 @@ class GeminiVoiceService : VoiceInteractionService() {
                     destroyWaiter.complete(Unit)
                 }
 
-                val gotFrame = withTimeoutOrNull(900) {
+                val gotFrame = withTimeoutOrNull(650) {
                     deferred.await()
                 } ?: false
                 pendingFrameDeferred = null
 
                 // Bir sonraki showSession öncesi oturumun tamamen kapanmasını bekle
-                withTimeoutOrNull(300) { destroyWaiter.await() }
+                withTimeoutOrNull(250) { destroyWaiter.await() }
 
                 val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000).toInt()
                 if (elapsedSec != lastReportedSec) {
@@ -377,9 +379,9 @@ class GeminiVoiceService : VoiceInteractionService() {
 
                 // Kullanıcı tekrar basılı tutana kadar ASLA otomatik durdurma!
                 // Eğer cihaz arka plan showSession karesini engelliyorsa CPU harcamamak için bekleme süresini uzat.
-                val targetFps = CaptureStateManager.state.value.burstFps.coerceIn(2, 6)
+                val targetFps = CaptureStateManager.state.value.burstFps.coerceIn(6, 24)
                 val targetIntervalMs = if (!gotFrame && consecutiveNullFrames >= 3) {
-                    900L
+                    700L
                 } else {
                     1000L / targetFps
                 }
@@ -442,7 +444,7 @@ class GeminiVoiceService : VoiceInteractionService() {
             val files = recordedPairs.map { it.first }
             val timestamps = recordedPairs.map { it.second }
             val durationSec = ((timestamps.last() - timestamps.first()).coerceAtLeast(1000L)) / 1000f
-            val avgFps = (files.size / durationSec).toInt().coerceIn(2, 10)
+            val avgFps = (files.size / durationSec).toInt().coerceIn(2, 30)
 
             val success = withContext(Dispatchers.IO) {
                 FrameVideoEncoder.encodeFramesToMp4(

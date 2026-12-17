@@ -716,32 +716,39 @@ fun ControlPanelTab(
                     Spacer(modifier = Modifier.height(14.dp))
 
                     Text(
-                        text = "Kare Yakalama Hızı (Ekranı Kasmadan Akıcı Video)",
+                        text = "Kare Yakalama Hızı (Hedef: ${captureState.burstFps} FPS)",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = TextPrimary
                     )
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf(
-                            3 to "3 FPS (Hafif)",
-                            4 to "4 FPS (Dengeli)",
-                            5 to "5 FPS (Akıcı)"
-                        ).forEach { (fps, label) ->
-                            FilterChip(
-                                selected = captureState.burstFps == fps,
-                                onClick = { CaptureStateManager.setBurstFps(context, fps) },
-                                label = { Text(label, fontSize = 11.sp) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = GeminiCyan.copy(alpha = 0.2f),
-                                    selectedLabelColor = GeminiCyan,
-                                    labelColor = TextSecondary
-                                )
-                            )
+                    val fpsRows = listOf(
+                        listOf(6 to "6 FPS (Hafif)", 12 to "12 FPS (Akıcı)"),
+                        listOf(18 to "18 FPS (Yüksek)", 24 to "24 FPS (Maks)")
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        fpsRows.forEach { rowOptions ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowOptions.forEach { (fps, label) ->
+                                    FilterChip(
+                                        selected = captureState.burstFps == fps,
+                                        onClick = { CaptureStateManager.setBurstFps(context, fps) },
+                                        label = { Text(label, fontSize = 11.sp) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("fps_chip_$fps"),
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = GeminiCyan.copy(alpha = 0.2f),
+                                            selectedLabelColor = GeminiCyan,
+                                            labelColor = TextSecondary
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
 

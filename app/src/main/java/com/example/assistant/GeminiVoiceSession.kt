@@ -102,7 +102,6 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
 
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
-        CaptureStateManager.loadPrefs(context.applicationContext)
 
         handledScreenshot = false
         isBurstFrameSession = args?.getBoolean(EXTRA_BURST_FRAME, false) == true
@@ -112,6 +111,8 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
         if (isBurstFrameSession || isSingleOverlayShotSession) {
             return
         }
+
+        CaptureStateManager.loadPrefs(context.applicationContext)
 
         val currentState = CaptureStateManager.state.value
         if (currentState.isRecording) {

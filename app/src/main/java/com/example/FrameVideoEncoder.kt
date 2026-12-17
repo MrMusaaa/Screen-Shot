@@ -83,7 +83,7 @@ object FrameVideoEncoder {
             val monotonicPtsUs = if (i == 0) {
                 0L
             } else {
-                maxOf(rawPtsUs, lastQueuedPtsUs + 33_333L)
+                maxOf(rawPtsUs, lastQueuedPtsUs + 16_666L)
             }
             lastQueuedPtsUs = monotonicPtsUs
             expectedPtsQueue.addLast(monotonicPtsUs)
@@ -95,9 +95,10 @@ object FrameVideoEncoder {
         var muxerStarted = false
 
         try {
+            val bitrate = if (safeFps >= 10) 3_500_000 else 2_400_000
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, 2_400_000)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, safeFps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
@@ -190,7 +191,7 @@ object FrameVideoEncoder {
 
                 // Donanımsal Surface tampon zaman damgalarının çakışmasını önle
                 try {
-                    Thread.sleep(15)
+                    Thread.sleep(if (validPairs.size <= 4) 15L else 3L)
                 } catch (ignored: InterruptedException) {}
 
                 drainEncoder(endOfStream = false)

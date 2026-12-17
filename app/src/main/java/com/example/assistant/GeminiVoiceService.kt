@@ -13,11 +13,13 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.service.voice.VoiceInteractionService
 import android.service.voice.VoiceInteractionSession
+import android.util.DisplayMetrics
 import android.util.Log
+import android.view.WindowManager
 import androidx.core.content.FileProvider
 import com.example.CaptureEvent
 import com.example.CaptureStateManager
-import com.example.FrameVideoEncoder
+import com.example.LiveVideoEncoder
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -29,11 +31,8 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
-import java.io.FileOutputStream
-import java.util.Locale
 
 /**
  * GeminiVoiceService
@@ -43,8 +42,9 @@ import java.util.Locale
  * 1. MediaProjection / Ekran Paylaşımı izni gerektirmeden doğrudan Android Asistan
  *    mimarisi üzerinden sessiz tekli ekran görüntüsü ve ardışık kare (burst) video
  *    kaydı yapabilir — ekran paylaşımı bildirimi tetiklenmez.
- * 2. Kareleri ana iş parçacığını (UI) yormadan arka planda IO thread üzerinde 720p JPEG
- *    olarak diske yazar ve durdurulduğunda akıcı H.264 MP4 videoya dönüştürür.
+ * 2. Kareleri diske JPEG olarak yazıp CPU'yu yormak yerine doğrudan LiveVideoEncoder ile
+ *    GPU üzerinden donanımsal H.264 MediaCodec yüzeyine aktarır; böylece arka planda
+ *    video oynarken dahi akıcılık ve görüntü kalitesi korunur.
  * 3. Güç tuşuna basılı tutma (Asistan tetikleme) veya hızlıca 2x basma ile kayıt
  *    başlatılıp durdurulabilir.
  */
@@ -57,13 +57,16 @@ class GeminiVoiceService : VoiceInteractionService() {
         private var activeInstance: GeminiVoiceService? = null
 
         @Volatile
-        private var burstTempDir: File? = null
+        private var activeLiveEncoder: LiveVideoEncoder? = null
 
         @Volatile
-        private var burstFrameIndex: Int = 0
+        private var activeOutputFile: File? = null
 
         @Volatile
         private var consecutiveNullFrames: Int = 0
+
+        @Volatile
+        private var lastUiUpdateMs: Long = 0L
 
         @Volatile
         private var pendingFrameDeferred: CompletableDeferred<Boolean>? = null
@@ -77,11 +80,6 @@ class GeminiVoiceService : VoiceInteractionService() {
         @Volatile
         var recordingStartedAtMs: Long = 0L
             private set
-
-        private val burstFrames = mutableListOf<Pair<File, Long>>()
-        private val pendingWriteJobs = mutableListOf<Job>()
-        @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-        private val ioScope = CoroutineScope(Dispatchers.IO.limitedParallelism(2) + SupervisorJob())
 
         fun registerActiveBurstSession(session: GeminiVoiceSession) {
             activeBurstSession = session
@@ -116,67 +114,30 @@ class GeminiVoiceService : VoiceInteractionService() {
         }
 
         fun startBurstWithInitialFrame(context: Context, initialBitmap: Bitmap) {
-            val scaledCopy = createScaledCopy(initialBitmap)
+            val safeCopy = try {
+                initialBitmap.copy(initialBitmap.config ?: Bitmap.Config.ARGB_8888, false)
+            } catch (_: Throwable) {
+                try {
+                    initialBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                } catch (_: Throwable) {
+                    null
+                }
+            }
             val service = activeInstance
             if (service != null) {
-                service.startAssistantBurstRecording(scaledCopy)
+                service.startAssistantBurstRecording(
+                    initialOwnedBitmap = safeCopy,
+                    hintWidth = initialBitmap.width,
+                    hintHeight = initialBitmap.height
+                )
             } else {
-                scaledCopy?.recycle()
+                safeCopy?.recycle()
                 CaptureStateManager.triggerStartRecording()
             }
         }
 
-        private fun createScaledCopy(bitmap: Bitmap): Bitmap? {
-            return try {
-                val maxShortEdge = 1080
-                if (bitmap.width <= maxShortEdge) {
-                    bitmap.copy(Bitmap.Config.ARGB_8888, false)
-                } else {
-                    val targetW = maxShortEdge
-                    val targetH = ((targetW.toFloat() * bitmap.height / bitmap.width).toInt())
-                        .let { if (it % 2 == 0) it else it - 1 }
-                        .coerceAtLeast(2)
-                    Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Bitmap ölçekleme hatası: ${e.message}", e)
-                null
-            }
-        }
-
-        private fun enqueueFrameSave(dir: File, ownedScaledBitmap: Bitmap, timestampMs: Long) {
-            val idx = burstFrameIndex++
-            val frameFile = File(dir, String.format(Locale.US, "assist_%05d.jpg", idx))
-            synchronized(burstFrames) {
-                burstFrames.add(frameFile to timestampMs)
-            }
-            val writeJob = ioScope.launch {
-                try {
-                    FileOutputStream(frameFile).use { out ->
-                        ownedScaledBitmap.compress(Bitmap.CompressFormat.JPEG, 93, out)
-                    }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Kare diske yazılamadı: ${e.message}", e)
-                } finally {
-                    ownedScaledBitmap.recycle()
-                }
-            }
-            synchronized(pendingWriteJobs) {
-                pendingWriteJobs.removeAll { !it.isActive }
-                pendingWriteJobs.add(writeJob)
-            }
-
-            val totalCount = synchronized(burstFrames) { burstFrames.size }
-            val currentSec = CaptureStateManager.state.value.recordingDurationSec
-            CaptureStateManager.updateRecording(
-                isRecording = true,
-                durationSec = currentSec,
-                frameCount = totalCount
-            )
-        }
-
         fun onAssistantBurstFrame(context: Context, bitmap: Bitmap) {
-            val dir = burstTempDir ?: run {
+            val encoder = activeLiveEncoder ?: run {
                 pendingFrameDeferred?.complete(false)
                 return
             }
@@ -186,14 +147,23 @@ class GeminiVoiceService : VoiceInteractionService() {
             }
 
             consecutiveNullFrames = 0
-            val scaledCopy = createScaledCopy(bitmap)
-            if (scaledCopy == null) {
+            val now = System.currentTimeMillis()
+            val pushed = encoder.pushFrame(bitmap, now)
+            if (pushed) {
+                val count = encoder.getSubmittedFrameCount()
+                if (now - lastUiUpdateMs >= 250L || count <= 2) {
+                    lastUiUpdateMs = now
+                    val currentSec = CaptureStateManager.state.value.recordingDurationSec
+                    CaptureStateManager.updateRecording(
+                        isRecording = true,
+                        durationSec = currentSec,
+                        frameCount = count
+                    )
+                }
+                pendingFrameDeferred?.complete(true)
+            } else {
                 pendingFrameDeferred?.complete(false)
-                return
             }
-
-            enqueueFrameSave(dir, scaledCopy, System.currentTimeMillis())
-            pendingFrameDeferred?.complete(true)
         }
 
         fun onAssistantBurstNullFrame() {
@@ -317,30 +287,69 @@ class GeminiVoiceService : VoiceInteractionService() {
         }
     }
 
-    private fun startAssistantBurstRecording(initialOwnedBitmap: Bitmap?) {
+    private fun resolveScreenDimensions(): Pair<Int, Int> {
+        return try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bounds = wm.currentWindowMetrics.bounds
+                bounds.width() to bounds.height()
+            } else {
+                val dm = DisplayMetrics()
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay.getRealMetrics(dm)
+                dm.widthPixels to dm.heightPixels
+            }
+        } catch (_: Exception) {
+            1080 to 2400
+        }
+    }
+
+    private fun startAssistantBurstRecording(
+        initialOwnedBitmap: Bitmap?,
+        hintWidth: Int = 0,
+        hintHeight: Int = 0
+    ) {
         if (isAssistantBurstRunning || CaptureStateManager.state.value.isEncodingVideo) {
             initialOwnedBitmap?.recycle()
             return
         }
         isAssistantBurstRunning = true
-        recordingStartedAtMs = System.currentTimeMillis()
+        val startNow = System.currentTimeMillis()
+        recordingStartedAtMs = startNow
+        lastUiUpdateMs = startNow
+        consecutiveNullFrames = 0
 
-        val tempDir = File(cacheDir, "assistant_burst_${System.currentTimeMillis()}").apply {
+        val capturesDir = File(filesDir, "captures").apply {
             if (!exists()) mkdirs()
         }
-        burstTempDir = tempDir
-        burstFrameIndex = 0
-        consecutiveNullFrames = 0
-        synchronized(burstFrames) { burstFrames.clear() }
+        val videoFile = File(capturesDir, "vid_$startNow.mp4")
+        activeOutputFile = videoFile
 
-        CaptureStateManager.updateRecording(isRecording = true, durationSec = 0, frameCount = 0)
-        if (initialOwnedBitmap != null) {
-            enqueueFrameSave(tempDir, initialOwnedBitmap, System.currentTimeMillis())
+        val (rawW, rawH) = if (hintWidth > 0 && hintHeight > 0) {
+            hintWidth to hintHeight
+        } else {
+            resolveScreenDimensions()
         }
+
+        val targetFps = CaptureStateManager.state.value.burstFps.coerceIn(6, 24)
+        val liveEncoder = LiveVideoEncoder(
+            outputFile = videoFile,
+            rawWidth = rawW,
+            rawHeight = rawH,
+            targetFps = targetFps
+        )
+        activeLiveEncoder = liveEncoder
+        liveEncoder.startAsync(initialOwnedBitmap, startNow)
+
+        CaptureStateManager.updateRecording(
+            isRecording = true,
+            durationSec = 0,
+            frameCount = if (initialOwnedBitmap != null) 1 else 0
+        )
 
         vibratePulse(longArrayOf(0, 60, 60, 60))
         if (!CaptureStateManager.state.value.silentHapticOnly) {
-            CaptureStateManager.showToast("🎥 Sessiz kare kaydı başladı")
+            CaptureStateManager.showToast("🎥 Sessiz HD video kaydı başladı")
         }
 
         burstLoopJob?.cancel()
@@ -353,10 +362,8 @@ class GeminiVoiceService : VoiceInteractionService() {
             if (pendingDestroy != null) {
                 withTimeoutOrNull(250) { pendingDestroy.await() }
             }
-            delay(15)
+            delay(10)
 
-            // 1) Mevcut açık Asistan oturumunu yeniden kullanmayı dene -> Yeni oturum açma animasyonu (kenar beyazlıkları) oluşmaz!
-            // 2) Cihaz yeniden kullanımda kare döndürmezse otomatik klasik showSession'a düşer.
             var canReuseActiveSession = activeBurstSession != null
             var useAssistFlag = false
             var screenshotOnlyFailures = 0
@@ -376,7 +383,7 @@ class GeminiVoiceService : VoiceInteractionService() {
                             putBoolean(GeminiVoiceSession.EXTRA_KEEP_SESSION_ALIVE, true)
                         }
                         reusable.show(args, VoiceInteractionSession.SHOW_WITH_SCREENSHOT)
-                        gotFrame = withTimeoutOrNull(450) { deferred.await() } ?: false
+                        gotFrame = withTimeoutOrNull(280) { deferred.await() } ?: false
                     } catch (e: Exception) {
                         Log.w(TAG, "Oturum yeniden kullanım hatası, showSession'a geçiliyor: ${e.message}")
                         gotFrame = false
@@ -395,7 +402,6 @@ class GeminiVoiceService : VoiceInteractionService() {
                             activeBurstSession = null
                         }
                         withTimeoutOrNull(250) { destroyWaiter.await() }
-                        // Beklemeden hemen showSession fallback ile ilk kareyi dene
                         continue
                     }
                 } else {
@@ -418,7 +424,7 @@ class GeminiVoiceService : VoiceInteractionService() {
                         destroyWaiter.complete(Unit)
                     }
 
-                    gotFrame = withTimeoutOrNull(650) {
+                    gotFrame = withTimeoutOrNull(600) {
                         deferred.await()
                     } ?: false
                     pendingFrameDeferred = null
@@ -433,14 +439,13 @@ class GeminiVoiceService : VoiceInteractionService() {
                         screenshotOnlyFailures = 0
                     }
 
-                    // Bir sonraki showSession öncesi oturumun tamamen kapanmasını bekle
                     withTimeoutOrNull(250) { destroyWaiter.await() }
                 }
 
                 val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000).toInt()
                 if (elapsedSec != lastReportedSec) {
                     lastReportedSec = elapsedSec
-                    val count = synchronized(burstFrames) { burstFrames.size }
+                    val count = activeLiveEncoder?.getSubmittedFrameCount() ?: 0
                     CaptureStateManager.updateRecording(
                         isRecording = true,
                         durationSec = elapsedSec,
@@ -449,11 +454,11 @@ class GeminiVoiceService : VoiceInteractionService() {
                 }
 
                 // Kullanıcı tekrar basılı tutana kadar ASLA otomatik durdurma!
-                val targetFps = CaptureStateManager.state.value.burstFps.coerceIn(6, 24)
+                val currentTargetFps = CaptureStateManager.state.value.burstFps.coerceIn(6, 24)
                 val targetIntervalMs = if (!gotFrame && consecutiveNullFrames >= 3) {
                     700L
                 } else {
-                    1000L / targetFps
+                    1000L / currentTargetFps
                 }
                 val spent = System.currentTimeMillis() - frameStart
                 val waitMs = targetIntervalMs - spent
@@ -483,56 +488,21 @@ class GeminiVoiceService : VoiceInteractionService() {
         vibratePulse(longArrayOf(0, 140))
 
         val silentOnly = CaptureStateManager.state.value.silentHapticOnly
-        val tempDir = burstTempDir
-        burstTempDir = null
+        val encoder = activeLiveEncoder
+        val videoFile = activeOutputFile
+        activeLiveEncoder = null
+        activeOutputFile = null
 
         serviceScope.launch {
-            val jobsToWait = synchronized(pendingWriteJobs) { pendingWriteJobs.toList() }
-            for (job in jobsToWait) {
-                try {
-                    job.join()
-                } catch (ignored: Exception) {}
-            }
-
-            val recordedPairs = synchronized(burstFrames) {
-                val copy = burstFrames.toList()
-                burstFrames.clear()
-                copy
-            }
-
-            if (recordedPairs.isEmpty()) {
+            if (encoder == null || videoFile == null || encoder.getSubmittedFrameCount() == 0) {
+                encoder?.cancelAndRelease()
+                try { videoFile?.delete() } catch (_: Exception) {}
                 CaptureStateManager.updateEncodingVideo(false)
-                withContext(Dispatchers.IO) { tempDir?.deleteRecursively() }
                 CaptureStateManager.showToast("Kaydedilecek kare yakalanamadı. Asistan ekran görüntüsü iznini kontrol edin.")
                 return@launch
             }
 
-            if (!silentOnly) {
-                CaptureStateManager.showToast("⏹ ${recordedPairs.size} kare MP4 videoya dönüştürülüyor...")
-            }
-
-            val capturesDir = File(filesDir, "captures").apply {
-                if (!exists()) mkdirs()
-            }
-            val videoFile = File(capturesDir, "vid_${System.currentTimeMillis()}.mp4")
-
-            val files = recordedPairs.map { it.first }
-            val timestamps = recordedPairs.map { it.second }
-            val durationSec = ((timestamps.last() - timestamps.first()).coerceAtLeast(1000L)) / 1000f
-            val avgFps = (files.size / durationSec).toInt().coerceIn(2, 30)
-
-            val success = withContext(Dispatchers.IO) {
-                FrameVideoEncoder.encodeFramesToMp4(
-                    frameFiles = files,
-                    outputFile = videoFile,
-                    fps = avgFps,
-                    frameTimestampsMs = timestamps
-                )
-            }
-
-            withContext(Dispatchers.IO) {
-                tempDir?.deleteRecursively()
-            }
+            val success = encoder.stopAndFinish()
 
             if (success && videoFile.exists() && videoFile.length() > 0L) {
                 val authority = "$packageName.fileprovider"
@@ -540,9 +510,10 @@ class GeminiVoiceService : VoiceInteractionService() {
                 CaptureStateManager.setLastCapturedVideo(uri)
                 vibratePulse(longArrayOf(0, 50, 50, 50))
                 if (!silentOnly) {
-                    CaptureStateManager.showToast("🎬 Sessiz video galeriye kaydedildi!")
+                    CaptureStateManager.showToast("🎬 Sessiz HD video galeriye kaydedildi!")
                 }
             } else {
+                try { videoFile.delete() } catch (_: Exception) {}
                 CaptureStateManager.updateEncodingVideo(false)
                 CaptureStateManager.showToast("Video oluşturulamadı.")
             }
@@ -573,7 +544,10 @@ class GeminiVoiceService : VoiceInteractionService() {
         if (isAssistantBurstRunning) {
             isAssistantBurstRunning = false
             burstLoopJob?.cancel()
-            burstTempDir?.deleteRecursively()
+            activeLiveEncoder?.cancelAndRelease()
+            activeLiveEncoder = null
+            try { activeOutputFile?.delete() } catch (_: Exception) {}
+            activeOutputFile = null
             CaptureStateManager.updateRecording(false)
         }
         eventJob?.cancel()

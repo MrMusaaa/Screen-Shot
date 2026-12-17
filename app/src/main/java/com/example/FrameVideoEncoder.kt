@@ -2,25 +2,26 @@ package com.example
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Rect
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.os.Build
 import android.util.Log
+import android.view.Surface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
  * FrameVideoEncoder
- * 
+ *
  * Ardışık yakalanan sessiz ekran görüntüsü karelerini (JPEG dizisi)
  * donanımsal MediaCodec (H.264) ve MediaMuxer kullanarak
- * gerçek bir MP4 video dosyasına dönüştürür.
- * 
- * Telefonu kastırmamak için GPU hızlandırmalı InputSurface ve
- * donanım H264 encoder kullanır.
+ * gerçek zamanlı hızda oynatılabilen standart bir MP4 video dosyasına dönüştürür.
  */
 object FrameVideoEncoder {
 
@@ -31,27 +32,74 @@ object FrameVideoEncoder {
         outputFile: File,
         fps: Int = 5,
         targetWidth: Int = 720,
-        targetHeight: Int = 1280
+        targetHeight: Int = 1280,
+        frameTimestampsMs: List<Long>? = null
     ): Boolean = withContext(Dispatchers.IO) {
-        if (frameFiles.isEmpty()) {
-            Log.w(TAG, "Kodlanacak kare listesi boş.")
+        val validPairs = frameFiles.mapIndexedNotNull { index, file ->
+            if (file.exists() && file.length() > 0L) {
+                val ts = frameTimestampsMs?.getOrNull(index) ?: (index * (1000L / fps.coerceAtLeast(1)))
+                file to ts
+            } else null
+        }.toMutableList()
+
+        if (validPairs.isEmpty()) {
+            Log.w(TAG, "Kodlanacak geçerli kare bulunamadı.")
             return@withContext false
         }
 
+        // Tek kare varsa geçerli video süresi oluşması için 2. kare olarak çoğalt
+        if (validPairs.size == 1) {
+            val first = validPairs.first()
+            validPairs.add(first.first to (first.second + 500L))
+        }
+
+        // İlk kareden gerçek en-boy oranını hesapla ki görüntü basık/uzun çıkmasın
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(validPairs.first().first.absolutePath, boundsOpts)
+
+        val rawW = if (boundsOpts.outWidth > 0) boundsOpts.outWidth else targetWidth
+        val rawH = if (boundsOpts.outHeight > 0) boundsOpts.outHeight else targetHeight
+
+        val scaledShort = 720
+        val (computedW, computedH) = if (rawW <= rawH) {
+            scaledShort to ((scaledShort.toFloat() * rawH / rawW).toInt())
+        } else {
+            ((scaledShort.toFloat() * rawW / rawH).toInt()) to scaledShort
+        }
+
         // H.264 standardı gereği genişlik ve yükseklik çift sayı olmalıdır
-        val width = if (targetWidth % 2 == 0) targetWidth else targetWidth - 1
-        val height = if (targetHeight % 2 == 0) targetHeight else targetHeight - 1
+        val width = (if (computedW % 2 == 0) computedW else computedW - 1).coerceAtLeast(2)
+        val height = (if (computedH % 2 == 0) computedH else computedH - 1).coerceAtLeast(2)
+
+        val safeFps = fps.coerceIn(1, 30)
+        val defaultFrameDurationUs = 1_000_000L / safeFps
+        val baseTimestampMs = validPairs.first().second
+
+        // Çıkış kareleri için kesinlikle artan (strictly monotonic) mikrosaniye zaman damgası kuyruğu
+        val expectedPtsQueue = ArrayDeque<Long>()
+        var lastQueuedPtsUs = -1L
+        for (i in validPairs.indices) {
+            val rawPtsUs = ((validPairs[i].second - baseTimestampMs).coerceAtLeast(0L)) * 1000L
+            val monotonicPtsUs = if (i == 0) {
+                0L
+            } else {
+                maxOf(rawPtsUs, lastQueuedPtsUs + 33_333L)
+            }
+            lastQueuedPtsUs = monotonicPtsUs
+            expectedPtsQueue.addLast(monotonicPtsUs)
+        }
 
         var codec: MediaCodec? = null
         var muxer: MediaMuxer? = null
-        var inputSurface: android.view.Surface? = null
+        var inputSurface: Surface? = null
+        var muxerStarted = false
 
         try {
             val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, 2_000_000) // 2 Mbps temiz görüntü
-                setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1) // 1 saniyede bir keyframe
+                setInteger(MediaFormat.KEY_BIT_RATE, 2_400_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, safeFps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
 
             codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -61,107 +109,112 @@ object FrameVideoEncoder {
 
             muxer = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             var trackIndex = -1
-            var muxerStarted = false
-
             val bufferInfo = MediaCodec.BufferInfo()
-            val frameDurationUs = 1_000_000L / fps
-            var presentationTimeUs = 0L
+            var lastWrittenPtsUs = -1L
 
-            for (file in frameFiles) {
-                if (!file.exists()) continue
-                val rawBitmap = BitmapFactory.decodeFile(file.absolutePath) ?: continue
-                val scaledBitmap = if (rawBitmap.width != width || rawBitmap.height != height) {
-                    val s = Bitmap.createScaledBitmap(rawBitmap, width, height, true)
-                    rawBitmap.recycle()
-                    s
-                } else {
-                    rawBitmap
+            fun nextOutputPtsUs(): Long {
+                val polled = if (expectedPtsQueue.isNotEmpty()) expectedPtsQueue.removeFirst() else {
+                    if (lastWrittenPtsUs < 0L) 0L else lastWrittenPtsUs + defaultFrameDurationUs
+                }
+                val safePts = if (lastWrittenPtsUs < 0L) polled else maxOf(polled, lastWrittenPtsUs + 10_000L)
+                lastWrittenPtsUs = safePts
+                return safePts
+            }
+
+            fun drainEncoder(endOfStream: Boolean) {
+                if (endOfStream) {
+                    try {
+                        codec?.signalEndOfInputStream()
+                    } catch (ignored: Exception) {}
                 }
 
-                // Kareyi donanımsal Surface üzerine çiz
-                val canvas = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    inputSurface.lockHardwareCanvas()
-                } else {
-                    inputSurface.lockCanvas(null)
-                }
-                canvas.drawBitmap(scaledBitmap, 0f, 0f, null)
-                inputSurface.unlockCanvasAndPost(canvas)
-                scaledBitmap.recycle()
-
-                // Kodlayıcıdan çıkan paketleri MediaMuxer'a aktar
-                presentationTimeUs += frameDurationUs
-                while (true) {
-                    val outputIndex = codec.dequeueOutputBuffer(bufferInfo, 10_000)
-                    if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        trackIndex = muxer.addTrack(codec.outputFormat)
-                        muxer.start()
-                        muxerStarted = true
-                    } else if (outputIndex >= 0) {
-                        val encodedBuffer = codec.getOutputBuffer(outputIndex)
-                        if (encodedBuffer != null && muxerStarted && bufferInfo.size > 0) {
-                            encodedBuffer.position(bufferInfo.offset)
-                            encodedBuffer.limit(bufferInfo.offset + bufferInfo.size)
-                            bufferInfo.presentationTimeUs = presentationTimeUs
-                            muxer.writeSampleData(trackIndex, encodedBuffer, bufferInfo)
+                var emptyTries = 0
+                val maxEmptyTries = if (endOfStream) 30 else 3
+                while (emptyTries < maxEmptyTries) {
+                    val outputIndex = codec!!.dequeueOutputBuffer(bufferInfo, if (endOfStream) 20_000 else 5_000)
+                    when {
+                        outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                            if (!endOfStream) break
+                            emptyTries++
                         }
-                        codec.releaseOutputBuffer(outputIndex, false)
-                        if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                            break
+                        outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            if (!muxerStarted) {
+                                trackIndex = muxer!!.addTrack(codec.outputFormat)
+                                muxer.start()
+                                muxerStarted = true
+                            }
+                        }
+                        outputIndex >= 0 -> {
+                            emptyTries = 0
+                            val encodedBuffer = codec.getOutputBuffer(outputIndex)
+                            val isConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                            if (encodedBuffer != null && muxerStarted && !isConfig && bufferInfo.size > 0) {
+                                encodedBuffer.position(bufferInfo.offset)
+                                encodedBuffer.limit(bufferInfo.offset + bufferInfo.size)
+                                bufferInfo.presentationTimeUs = nextOutputPtsUs()
+                                muxer!!.writeSampleData(trackIndex, encodedBuffer, bufferInfo)
+                            }
+                            codec.releaseOutputBuffer(outputIndex, false)
+                            if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+
+            val destRect = Rect(0, 0, width, height)
+
+            for ((file, _) in validPairs) {
+                val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: continue
+                try {
+                    val canvas: Canvas = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        try {
+                            inputSurface.lockHardwareCanvas()
+                        } catch (t: Throwable) {
+                            inputSurface.lockCanvas(null)
                         }
                     } else {
-                        break
+                        inputSurface.lockCanvas(null)
                     }
+
+                    try {
+                        canvas.drawColor(Color.BLACK)
+                        canvas.drawBitmap(bitmap, null, destRect, null)
+                    } finally {
+                        inputSurface.unlockCanvasAndPost(canvas)
+                    }
+                } finally {
+                    bitmap.recycle()
                 }
+
+                drainEncoder(endOfStream = false)
             }
 
-            // Kodlayıcıya akışın bittiğini bildir
-            try {
-                codec.signalEndOfInputStream()
-            } catch (ignored: Exception) {}
+            drainEncoder(endOfStream = true)
 
-            // Kalan tamponları boşalt
-            var eos = false
-            var drainTries = 0
-            while (!eos && drainTries < 30) {
-                drainTries++
-                val outputIndex = codec.dequeueOutputBuffer(bufferInfo, 20_000)
-                if (outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    if (!muxerStarted) {
-                        trackIndex = muxer.addTrack(codec.outputFormat)
-                        muxer.start()
-                        muxerStarted = true
-                    }
-                } else if (outputIndex >= 0) {
-                    val encodedBuffer = codec.getOutputBuffer(outputIndex)
-                    if (encodedBuffer != null && muxerStarted && bufferInfo.size > 0) {
-                        encodedBuffer.position(bufferInfo.offset)
-                        encodedBuffer.limit(bufferInfo.offset + bufferInfo.size)
-                        muxer.writeSampleData(trackIndex, encodedBuffer, bufferInfo)
-                    }
-                    codec.releaseOutputBuffer(outputIndex, false)
-                    if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                        eos = true
-                    }
-                } else if (outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
-                    break
-                }
-            }
-
-            Log.d(TAG, "Video başarıyla kodlandı: ${outputFile.name} (${frameFiles.size} kare, ${outputFile.length() / 1024} KB)")
-            return@withContext true
+            val success = muxerStarted && outputFile.exists() && outputFile.length() > 0L
+            Log.d(TAG, "Video kodlama sonucu=$success: ${outputFile.name} (${validPairs.size} kare, ${outputFile.length() / 1024} KB)")
+            return@withContext success
         } catch (e: Exception) {
             Log.e(TAG, "Kareleri videoya dönüştürme hatası: ${e.message}", e)
             return@withContext false
         } finally {
             try {
                 codec?.stop()
-                codec?.release()
-                inputSurface?.release()
-                if (muxer != null) {
-                    try { muxer.stop() } catch (ignored: Exception) {}
-                    muxer.release()
-                }
             } catch (ignored: Exception) {}
+            try {
+                codec?.release()
+            } catch (ignored: Exception) {}
+            try {
+                inputSurface?.release()
+            } catch (ignored: Exception) {}
+            if (muxer != null) {
+                if (muxerStarted) {
+                    try { muxer.stop() } catch (ignored: Exception) {}
+                }
+                try { muxer.release() } catch (ignored: Exception) {}
+            }
         }
     }
 }

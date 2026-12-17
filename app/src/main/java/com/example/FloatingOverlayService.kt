@@ -6,10 +6,12 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -32,8 +34,13 @@ import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * FloatingOverlayService
@@ -78,9 +85,14 @@ class FloatingOverlayService : Service() {
     private var bandResultContainer: LinearLayout? = null
     private var bandRecordingContainer: LinearLayout? = null
     private var resultThumbnail: ImageView? = null
+    private var resultStatusText: TextView? = null
     private var recordingTimerText: TextView? = null
+    private var stopRecordingPill: TextView? = null
 
-    private val serviceScope = CoroutineScope(Dispatchers.Main + Job())
+    private var lastBannerUri: Uri? = null
+    private var lastBannerIsVideo: Boolean = false
+
+    private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var screenWidth = 1080
@@ -127,14 +139,18 @@ class FloatingOverlayService : Service() {
                 is CaptureEvent.CaptureResult -> {
                     mainHandler.removeCallbacks(safetyButtonRestorer)
                     if (event.uri != null) {
-                        showResultBanner(event.uri)
+                        showResultBanner(event.uri, isVideo = false)
                     } else {
                         resetBandToIdle()
                     }
                 }
                 is CaptureEvent.VideoResult -> {
                     mainHandler.removeCallbacks(safetyButtonRestorer)
-                    resetBandToIdle()
+                    if (event.uri != null) {
+                        showResultBanner(event.uri, isVideo = true)
+                    } else {
+                        resetBandToIdle()
+                    }
                 }
                 else -> {}
             }
@@ -232,7 +248,7 @@ class FloatingOverlayService : Service() {
 
             // 🎥 Video Kaydı Butonu
             addView(createPillButton("🎥 Video", Color.parseColor("#9B51E0")) {
-                CaptureStateManager.triggerToggleRecording()
+                handleAssistantVideoToggle()
             })
         }
         innerContent.addView(bandButtonsContainer)
@@ -257,15 +273,16 @@ class FloatingOverlayService : Service() {
 
             recordingTimerText = TextView(context).apply {
                 text = "Kayıt: 00:00"
-                textSize = 13f
+                textSize = 12f
                 setTextColor(Color.WHITE)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             addView(recordingTimerText)
 
-            addView(createPillButton("⏹ Durdur", Color.parseColor("#FF5252")) {
+            stopRecordingPill = createPillButton("⏹ Durdur", Color.parseColor("#FF5252")) {
                 CaptureStateManager.triggerToggleRecording()
-            })
+            }
+            addView(stopRecordingPill)
         }
         innerContent.addView(bandRecordingContainer)
 
@@ -286,72 +303,39 @@ class FloatingOverlayService : Service() {
                 }
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 setOnClickListener {
-                    val uri = CaptureStateManager.state.value.lastCapturedImageUri
-                    if (uri != null) {
-                        try {
-                            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(uri, "image/jpeg")
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            startActivity(viewIntent)
-                        } catch (e: Exception) {
-                            startActivity(Intent(this@FloatingOverlayService, MainActivity::class.java).apply {
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                            })
-                        }
-                    }
+                    openInAppGallery(lastBannerUri?.lastPathSegment)
                 }
             }
             addView(resultThumbnail)
 
-            val statusText = TextView(context).apply {
+            resultStatusText = TextView(context).apply {
                 text = "Kaydedildi"
                 textSize = 12f
                 setTextColor(Color.parseColor("#00E5FF"))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
-            addView(statusText)
+            addView(resultStatusText)
 
             addView(createPillButton("Paylaş", Color.parseColor("#4285F4")) {
-                val uri = CaptureStateManager.state.value.lastCapturedImageUri
+                val uri = lastBannerUri ?: CaptureStateManager.state.value.lastCapturedImageUri
                 if (uri != null) {
                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "image/jpeg"
+                        type = if (lastBannerIsVideo) "video/mp4" else "image/jpeg"
                         putExtra(Intent.EXTRA_STREAM, uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
-                    startActivity(Intent.createChooser(shareIntent, "Ekran Görüntüsünü Paylaş").apply {
+                    startActivity(Intent.createChooser(shareIntent, "Medyayı Paylaş").apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     })
                 }
             })
 
-            addView(createPillButton("Galeriye Kaydet", Color.parseColor("#00E5FF")) {
-                val uri = CaptureStateManager.state.value.lastCapturedImageUri
-                if (uri != null) {
-                    try {
-                        val capturesDir = java.io.File(filesDir, "captures")
-                        val lastFile = capturesDir.listFiles()
-                            ?.filter { it.isFile && (it.name.endsWith(".jpg") || it.name.endsWith(".mp4")) }
-                            ?.maxByOrNull { it.lastModified() }
-                        if (lastFile != null && lastFile.exists()) {
-                            val savedUri = FrameCaptureHelper.exportToPublicGallery(this@FloatingOverlayService, lastFile)
-                            if (savedUri != null) {
-                                Toast.makeText(this@FloatingOverlayService, "✓ Genel Galeriye (Fotoğraflar) aktarıldı!", Toast.LENGTH_SHORT).show()
-                            } else {
-                                Toast.makeText(this@FloatingOverlayService, "Galeriye aktarılamadı.", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    } catch (e: Exception) {
-                        Toast.makeText(this@FloatingOverlayService, "Hata: ${e.message}", Toast.LENGTH_SHORT).show()
-                    }
-                }
+            addView(createPillButton("Galeriye", Color.parseColor("#00E5FF")) {
+                exportCurrentBannerMediaToPublicGallery()
             })
 
-            addView(createPillButton("Uygulama", Color.parseColor("#34A853")) {
-                startActivity(Intent(this@FloatingOverlayService, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                })
+            addView(createPillButton("Galeri", Color.parseColor("#34A853")) {
+                openInAppGallery(lastBannerUri?.lastPathSegment)
             })
 
             addView(createPillButton("✕", Color.parseColor("#757575")) {
@@ -508,17 +492,18 @@ class FloatingOverlayService : Service() {
 
     /**
      * Gemini Asistanı Gibi Ekran Görüntüsü Alma Akışı:
-     * 1. Butonlar gizlenir (kullanıcının istediği gibi fotoğrafta butonlar çıkmaz, sadece zarif bant kalır).
-     * 2. SurfaceFlinger'dan temiz kare yakalanır.
+     * 1. Butonlar gizlenir (fotoğrafta butonlar çıkmaz, sadece zarif bant kalır).
+     * 2. Varsayılan Asistan veya MediaProjection üzerinden temiz kare yakalanır.
      * 3. Yakalanan kare hemen bant üzerinde önizleme olarak belirir.
      */
     private fun handleAssistantScreenshot() {
-        if (!CaptureStateManager.state.value.isServiceRunning || !CaptureStateManager.state.value.isProjectionReady) {
-            Toast.makeText(this, "Lütfen önce ana uygulamadan Ekran İzni verin!", Toast.LENGTH_LONG).show()
-            val appIntent = Intent(this, MainActivity::class.java).apply {
+        val currentState = CaptureStateManager.state.value
+        val hasProjection = currentState.isServiceRunning && currentState.isProjectionReady
+        if (!hasProjection && !currentState.isAssistantActive) {
+            Toast.makeText(this, "Lütfen önce Varsayılan Asistanı veya Ekran İznini açın!", Toast.LENGTH_LONG).show()
+            startActivity(Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            }
-            startActivity(appIntent)
+            })
             resetBandToIdle()
             return
         }
@@ -526,61 +511,160 @@ class FloatingOverlayService : Service() {
         // Butonları derhal gizle (fotoğrafta sadece şık bant gözüksün, SS butonu asla çıkmasın)
         bandButtonsContainer?.visibility = View.INVISIBLE
 
-        // EMNİYET ZAMANLAYICISI: 2.5 saniye sonra butonlar her koşulda geri gelir, asla kaybolmaz!
+        // EMNİYET ZAMANLAYICISI: 3 saniye sonra butonlar her koşulda geri gelir, asla kaybolmaz!
         mainHandler.removeCallbacks(safetyButtonRestorer)
-        mainHandler.postDelayed(safetyButtonRestorer, 2500)
+        mainHandler.postDelayed(safetyButtonRestorer, 3000)
 
         mainHandler.postDelayed({
-            // Ekran görüntüsü servisini tetikle
             CaptureStateManager.triggerScreenshot()
         }, 120)
     }
 
+    private fun handleAssistantVideoToggle() {
+        val currentState = CaptureStateManager.state.value
+        val hasProjection = currentState.isServiceRunning && currentState.isProjectionReady
+        if (!hasProjection && !currentState.isAssistantActive && !currentState.isRecording) {
+            Toast.makeText(this, "Lütfen önce Varsayılan Asistanı veya Ekran İznini açın!", Toast.LENGTH_LONG).show()
+            startActivity(Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            })
+            return
+        }
+        CaptureStateManager.triggerToggleRecording()
+    }
+
+    private fun openInAppGallery(mediaFileName: String? = null) {
+        val intent = Intent(this@FloatingOverlayService, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(MainActivity.EXTRA_OPEN_GALLERY, true)
+            if (!mediaFileName.isNullOrBlank()) {
+                putExtra(MainActivity.EXTRA_OPEN_MEDIA_NAME, mediaFileName)
+            }
+        }
+        startActivity(intent)
+    }
+
+    private fun exportCurrentBannerMediaToPublicGallery() {
+        val uri = lastBannerUri ?: CaptureStateManager.state.value.lastCapturedImageUri ?: return
+        serviceScope.launch {
+            val savedUri = withContext(Dispatchers.IO) {
+                try {
+                    val capturesDir = File(filesDir, "captures")
+                    val nameFromUri = uri.lastPathSegment
+                    val candidate = if (!nameFromUri.isNullOrBlank()) {
+                        File(capturesDir, nameFromUri).takeIf { it.exists() }
+                    } else null
+                    val targetFile = candidate ?: capturesDir.listFiles()
+                        ?.filter { it.isFile && (it.name.endsWith(".jpg") || it.name.endsWith(".mp4")) }
+                        ?.maxByOrNull { it.lastModified() }
+
+                    if (targetFile != null && targetFile.exists()) {
+                        FrameCaptureHelper.exportToPublicGallery(this@FloatingOverlayService, targetFile)
+                    } else {
+                        null
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Galeriye aktarma hatası: ${e.message}", e)
+                    null
+                }
+            }
+
+            if (savedUri != null) {
+                Toast.makeText(
+                    this@FloatingOverlayService,
+                    if (lastBannerIsVideo) "✓ Video telefon galerisine aktarıldı!" else "✓ Fotoğraf telefon galerisine aktarıldı!",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                Toast.makeText(this@FloatingOverlayService, "Galeriye aktarılamadı.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     private fun handleStateUpdate(state: CaptureState) {
         mainHandler.post {
-            // Video kaydı durumu
-            if (state.isRecording) {
-                bandButtonsContainer?.visibility = View.GONE
-                bandResultContainer?.visibility = View.GONE
-                bandRecordingContainer?.visibility = View.VISIBLE
-                val m = state.recordingDurationSec / 60
-                val s = state.recordingDurationSec % 60
-                recordingTimerText?.text = String.format("Kayıt: %02d:%02d", m, s)
-            } else {
-                bandRecordingContainer?.visibility = View.GONE
-                if (bandResultContainer?.visibility != View.VISIBLE) {
-                    bandButtonsContainer?.visibility = View.VISIBLE
+            when {
+                state.isRecording -> {
+                    bandButtonsContainer?.visibility = View.GONE
+                    bandResultContainer?.visibility = View.GONE
+                    bandRecordingContainer?.visibility = View.VISIBLE
+                    stopRecordingPill?.visibility = View.VISIBLE
+                    val m = state.recordingDurationSec / 60
+                    val s = state.recordingDurationSec % 60
+                    recordingTimerText?.text = if (state.recordingFrameCount > 0) {
+                        String.format("Kayıt: %02d:%02d • %d kare", m, s, state.recordingFrameCount)
+                    } else {
+                        String.format("Kayıt: %02d:%02d", m, s)
+                    }
+                }
+                state.isEncodingVideo -> {
+                    bandButtonsContainer?.visibility = View.GONE
+                    bandResultContainer?.visibility = View.GONE
+                    bandRecordingContainer?.visibility = View.VISIBLE
+                    stopRecordingPill?.visibility = View.GONE
+                    recordingTimerText?.text = "⏳ MP4 Video Hazırlanıyor..."
+                }
+                else -> {
+                    bandRecordingContainer?.visibility = View.GONE
+                    stopRecordingPill?.visibility = View.VISIBLE
+                    if (bandResultContainer?.visibility != View.VISIBLE) {
+                        bandButtonsContainer?.visibility = View.VISIBLE
+                    }
                 }
             }
         }
     }
 
-    private fun showResultBanner(imageUri: Uri) {
-        try {
-            bandButtonsContainer?.visibility = View.GONE
-            bandRecordingContainer?.visibility = View.GONE
-            bandResultContainer?.visibility = View.VISIBLE
+    private fun showResultBanner(mediaUri: Uri, isVideo: Boolean) {
+        lastBannerUri = mediaUri
+        lastBannerIsVideo = isVideo
 
-            // Küçük önizleme resmini yükle
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val source = ImageDecoder.createSource(contentResolver, imageUri)
-                val bitmap = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
-                    decoder.setTargetSampleSize(4)
-                }
-                resultThumbnail?.setImageBitmap(bitmap)
-            } else {
-                @Suppress("DEPRECATION")
-                val bitmap = MediaStore.Images.Media.getBitmap(contentResolver, imageUri)
+        bandButtonsContainer?.visibility = View.GONE
+        bandRecordingContainer?.visibility = View.GONE
+        bandResultContainer?.visibility = View.VISIBLE
+        resultStatusText?.text = if (isVideo) "🎬 Video Hazır" else "📸 Kaydedildi"
+
+        serviceScope.launch {
+            val bitmap = withContext(Dispatchers.IO) {
+                loadThumbnailBitmap(mediaUri, isVideo)
+            }
+            if (bitmap != null) {
                 resultThumbnail?.setImageBitmap(bitmap)
             }
+        }
 
-            // 6 saniye sonra normal butonlu moda geri dön
-            mainHandler.removeCallbacks(resultDismissRunnable)
-            mainHandler.postDelayed(resultDismissRunnable, 6000)
+        // 7 saniye sonra normal butonlu moda geri dön
+        mainHandler.removeCallbacks(resultDismissRunnable)
+        mainHandler.postDelayed(resultDismissRunnable, 7000)
+    }
 
+    private fun loadThumbnailBitmap(mediaUri: Uri, isVideo: Boolean): Bitmap? {
+        return try {
+            if (isVideo) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(this, mediaUri)
+                    retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: retriever.getFrameAtTime(-1)
+                } finally {
+                    retriever.release()
+                }
+            } else {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val source = ImageDecoder.createSource(contentResolver, mediaUri)
+                    ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                        decoder.setTargetSampleSize(4)
+                    }
+                } else {
+                    contentResolver.openInputStream(mediaUri)?.use { input ->
+                        val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                        BitmapFactory.decodeStream(input, null, opts)
+                    }
+                }
+            }
         } catch (e: Exception) {
-            Log.e(TAG, "Önizleme gösterilemedi: ${e.message}", e)
-            resetBandToIdle()
+            Log.e(TAG, "Önizleme küçük resmi yüklenemedi: ${e.message}")
+            null
         }
     }
 
@@ -594,6 +678,7 @@ class FloatingOverlayService : Service() {
 
     override fun onDestroy() {
         CaptureStateManager.updateOverlayActive(false)
+        serviceScope.cancel()
         try {
             if (assistantBandLayout != null) windowManager?.removeView(assistantBandLayout)
             if (floatingOrbLayout != null) windowManager?.removeView(floatingOrbLayout)

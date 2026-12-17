@@ -2,6 +2,8 @@ package com.example
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -16,19 +18,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,42 +34,29 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.ScreenShare
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.Warning
-import android.content.ClipData
-import android.content.ClipboardManager
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Tab
@@ -80,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -94,15 +80,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
-import coil.compose.AsyncImage
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.assistant.GeminiVoiceService
 import com.example.ui.theme.DarkBackground
 import com.example.ui.theme.DarkBorder
 import com.example.ui.theme.DarkSurface
@@ -115,28 +102,62 @@ import com.example.ui.theme.GeminiRed
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        const val EXTRA_OPEN_GALLERY = "extra_open_gallery"
+        const val EXTRA_OPEN_MEDIA_NAME = "extra_open_media_name"
+    }
+
+    private var openGalleryRequest by mutableStateOf(false)
+    private var openMediaNameRequest by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleLaunchIntent(intent)
         setContent {
             MyApplicationTheme {
-                MainScreen()
+                MainScreen(
+                    openGalleryRequest = openGalleryRequest,
+                    openMediaNameRequest = openMediaNameRequest,
+                    onGalleryRequestConsumed = {
+                        openGalleryRequest = false
+                        openMediaNameRequest = null
+                    }
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent)
+    }
+
+    private fun handleLaunchIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_OPEN_GALLERY, false) == true) {
+            openGalleryRequest = true
+            openMediaNameRequest = intent.getStringExtra(EXTRA_OPEN_MEDIA_NAME)
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainScreen() {
+fun MainScreen(
+    openGalleryRequest: Boolean = false,
+    openMediaNameRequest: String? = null,
+    onGalleryRequestConsumed: () -> Unit = {}
+) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val captureState by CaptureStateManager.state.collectAsState()
 
@@ -154,10 +175,10 @@ fun MainScreen() {
         )
     }
     var includeAudio by remember { mutableStateOf(false) }
-    var selectedTab by remember { mutableIntStateOf(0) } // 0: Kontrol Paneli, 1: Galeri, 2: Mimari
+    var selectedTab by remember { mutableIntStateOf(0) } // 0: Kontroller, 1: Galeri, 2: Mimari, 3: APK İndir
 
     var recentCaptures by remember { mutableStateOf<List<CapturedMediaItem>>(emptyList()) }
-    var previewItem by remember { mutableStateOf<CapturedMediaItem?>(null) }
+    var viewerData by remember { mutableStateOf<Pair<CapturedMediaItem, List<CapturedMediaItem>>?>(null) }
 
     // MediaProjection Activity Result Launcher
     val mediaProjectionLauncher = rememberLauncherForActivityResult(
@@ -177,6 +198,9 @@ fun MainScreen() {
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         hasOverlayPermission = Settings.canDrawOverlays(context)
+        if (hasOverlayPermission && !captureState.isOverlayActive) {
+            FloatingOverlayService.startService(context)
+        }
     }
 
     // Bildirim İzni İsteme Launcher
@@ -197,7 +221,23 @@ fun MainScreen() {
     // Galeri yenileme
     val refreshGallery: () -> Unit = {
         scope.launch {
-            recentCaptures = CapturedMediaRepository.loadRecentCaptures(context)
+            val loaded = CapturedMediaRepository.loadRecentCaptures(context)
+            recentCaptures = loaded
+        }
+    }
+
+    // Asistan ve izin durumlarını yaşam döngüsüne göre senkronize et
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasOverlayPermission = Settings.canDrawOverlays(context)
+                CaptureStateManager.updateAssistantActive(GeminiVoiceService.isAssistantDefault(context))
+                refreshGallery()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -206,7 +246,23 @@ fun MainScreen() {
     }
 
     LaunchedEffect(Unit) {
+        CaptureStateManager.updateAssistantActive(GeminiVoiceService.isAssistantDefault(context))
         refreshGallery()
+    }
+
+    LaunchedEffect(openGalleryRequest, openMediaNameRequest) {
+        if (openGalleryRequest) {
+            selectedTab = 1
+            val loaded = CapturedMediaRepository.loadRecentCaptures(context)
+            recentCaptures = loaded
+            if (!openMediaNameRequest.isNullOrBlank()) {
+                val target = loaded.firstOrNull { it.name == openMediaNameRequest }
+                if (target != null) {
+                    viewerData = target to loaded
+                }
+            }
+            onGalleryRequestConsumed()
+        }
     }
 
     Scaffold(
@@ -249,10 +305,24 @@ fun MainScreen() {
                                 fontWeight = FontWeight.Bold,
                                 color = TextPrimary
                             )
+                            val (statusText, statusColor) = when {
+                                captureState.isRecording ->
+                                    "● Sessiz Kayıt (${captureState.recordingFrameCount} kare)" to GeminiRed
+                                captureState.isEncodingVideo ->
+                                    "⏳ MP4 Video Oluşturuluyor..." to GeminiCyan
+                                captureState.isServiceRunning && captureState.isAssistantActive ->
+                                    "● Asistan + Canlı Servis Aktif" to GeminiGreen
+                                captureState.isAssistantActive ->
+                                    "● Asistan Aktif (Sessiz Mod Hazır)" to GeminiGreen
+                                captureState.isServiceRunning ->
+                                    "● Canlı Servis Aktif" to GeminiGreen
+                                else ->
+                                    "○ Kurulum Bekliyor" to TextSecondary
+                            }
                             Text(
-                                text = if (captureState.isServiceRunning) "● Canlı Servis Aktif" else "○ Servis Beklemede",
+                                text = statusText,
                                 fontSize = 11.sp,
-                                color = if (captureState.isServiceRunning) GeminiGreen else TextSecondary
+                                color = statusColor
                             )
                         }
                     }
@@ -303,6 +373,7 @@ fun MainScreen() {
             when (selectedTab) {
                 0 -> ControlPanelTab(
                     context = context,
+                    recentCapturesCount = recentCaptures.size,
                     hasOverlayPermission = hasOverlayPermission,
                     hasNotificationPermission = hasNotificationPermission,
                     hasAudioPermission = hasAudioPermission,
@@ -331,22 +402,34 @@ fun MainScreen() {
                         }
                     },
                     onToggleFloatingOverlay = {
-                        if (captureState.isOverlayActive) {
+                        if (!hasOverlayPermission) {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                            overlayPermissionLauncher.launch(intent)
+                        } else if (captureState.isOverlayActive) {
                             FloatingOverlayService.stopService(context)
                         } else {
                             FloatingOverlayService.startService(context)
                         }
+                    },
+                    onOpenGallery = {
+                        selectedTab = 1
+                        refreshGallery()
                     },
                     onStopService = {
                         ScreenCaptureService.stopService(context)
                         FloatingOverlayService.stopService(context)
                     }
                 )
-                1 -> GalleryTab(
+                1 -> InAppGalleryScreen(
                     items = recentCaptures,
                     onRefresh = refreshGallery,
-                    onItemClick = { previewItem = it },
-                    onDelete = { item ->
+                    onOpenViewer = { clickedItem, filteredList ->
+                        viewerData = clickedItem to filteredList
+                    },
+                    onDeleteSingle = { item ->
                         scope.launch {
                             val deleted = CapturedMediaRepository.deleteItem(context, item)
                             if (deleted) {
@@ -355,22 +438,44 @@ fun MainScreen() {
                             }
                         }
                     },
+                    onDeleteBatch = { selectedItems ->
+                        scope.launch {
+                            var deletedCount = 0
+                            for (item in selectedItems) {
+                                if (CapturedMediaRepository.deleteItem(context, item)) {
+                                    deletedCount++
+                                }
+                            }
+                            refreshGallery()
+                            Toast.makeText(context, "$deletedCount dosya silindi.", Toast.LENGTH_SHORT).show()
+                        }
+                    },
                     onShare = { item ->
                         shareMediaUri(context, item.uri, item.isVideo)
                     },
-                    onExportToGallery = { item ->
+                    onExportSingle = { item ->
                         scope.launch {
-                            val file = item.file
-                            if (file != null && file.exists()) {
-                                val savedUri = FrameCaptureHelper.exportToPublicGallery(context, file)
-                                if (savedUri != null) {
-                                    Toast.makeText(context, "✓ Cihaz galerisine aktarıldı (Fotoğraflar)!", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(context, "Galeriye aktarılamadı.", Toast.LENGTH_SHORT).show()
-                                }
-                            } else {
-                                Toast.makeText(context, "Dosya bulunamadı.", Toast.LENGTH_SHORT).show()
+                            val savedUri = withContext(Dispatchers.IO) {
+                                val file = item.file
+                                if (file != null && file.exists()) {
+                                    FrameCaptureHelper.exportToPublicGallery(context, file)
+                                } else null
                             }
+                            Toast.makeText(
+                                context,
+                                if (savedUri != null) "✓ Telefon galerisine aktarıldı!" else "Galeriye aktarılamadı.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    onExportBatch = { batchItems ->
+                        scope.launch {
+                            val count = CapturedMediaRepository.exportMultipleToPublicGallery(context, batchItems)
+                            Toast.makeText(
+                                context,
+                                if (count > 0) "✓ $count dosya telefon galerisine aktarıldı!" else "Dosyalar aktarılamadı.",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
                     }
                 )
@@ -380,20 +485,32 @@ fun MainScreen() {
         }
     }
 
-    // Medya Önizleme Modalı
-    previewItem?.let { item ->
-        MediaPreviewDialog(
-            item = item,
-            onDismiss = { previewItem = null },
-            onShare = { shareMediaUri(context, item.uri, item.isVideo) },
-            onExportToGallery = {
-                val file = item.file
-                if (file != null && file.exists()) {
-                    val savedUri = FrameCaptureHelper.exportToPublicGallery(context, file)
-                    if (savedUri != null) {
-                        Toast.makeText(context, "✓ Cihaz galerisine aktarıldı (Fotoğraflar)!", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(context, "Galeriye aktarılamadı.", Toast.LENGTH_SHORT).show()
+    // Tam Ekran Uygulama İçi Galeri & Video Oynatıcı
+    viewerData?.let { (initialItem, list) ->
+        FullscreenGalleryViewer(
+            items = list,
+            initialItem = initialItem,
+            onDismiss = { viewerData = null },
+            onShare = { item -> shareMediaUri(context, item.uri, item.isVideo) },
+            onExportToGallery = { item ->
+                withContext(Dispatchers.IO) {
+                    val file = item.file
+                    file != null && file.exists() && FrameCaptureHelper.exportToPublicGallery(context, file) != null
+                }
+            },
+            onDelete = { item ->
+                scope.launch {
+                    val deleted = CapturedMediaRepository.deleteItem(context, item)
+                    if (deleted) {
+                        val updated = CapturedMediaRepository.loadRecentCaptures(context)
+                        recentCaptures = updated
+                        val remainingList = list.filterNot { it.id == item.id }
+                        if (remainingList.isEmpty()) {
+                            viewerData = null
+                        } else {
+                            viewerData = remainingList.first() to remainingList
+                        }
+                        Toast.makeText(context, "Medya silindi.", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -404,6 +521,7 @@ fun MainScreen() {
 @Composable
 fun ControlPanelTab(
     context: Context,
+    recentCapturesCount: Int,
     hasOverlayPermission: Boolean,
     hasNotificationPermission: Boolean,
     hasAudioPermission: Boolean,
@@ -413,9 +531,11 @@ fun ControlPanelTab(
     onRequestMediaProjection: () -> Unit,
     onRequestNotification: () -> Unit,
     onToggleFloatingOverlay: () -> Unit,
+    onOpenGallery: () -> Unit,
     onStopService: () -> Unit
 ) {
     val captureState by CaptureStateManager.state.collectAsState()
+    val canCaptureNow = captureState.isAssistantActive || (captureState.isProjectionReady && captureState.isServiceRunning)
 
     LazyColumn(
         modifier = Modifier
@@ -427,7 +547,7 @@ fun ControlPanelTab(
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = DarkSurface),
-                border = androidx.compose.foundation.BorderStroke(1.5.dp, GeminiPurple),
+                border = BorderStroke(1.5.dp, GeminiPurple),
                 shape = RoundedCornerShape(18.dp)
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
@@ -436,7 +556,7 @@ fun ControlPanelTab(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
@@ -454,13 +574,13 @@ fun ControlPanelTab(
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
                                 Text(
-                                    text = "Gemini Güç Tuşu Asistanı",
+                                    text = "Gemini Sessiz Asistan",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = TextPrimary
                                 )
                                 Text(
-                                    text = "Sıfır Bildirim ile Gizli Yakalama",
+                                    text = "Ekran Paylaşımı Olmadan Sessiz Fotoğraf & Video",
                                     fontSize = 11.sp,
                                     color = GeminiCyan
                                 )
@@ -468,17 +588,24 @@ fun ControlPanelTab(
                         }
 
                         // Durum Rozeti
+                        val (badgeText, badgeColor) = when {
+                            captureState.isRecording -> "🔴 Kayıt Sürüyor" to GeminiRed
+                            captureState.isEncodingVideo -> "⏳ MP4 İşleniyor" to GeminiCyan
+                            captureState.isAssistantActive -> "● Asistan Aktif" to GeminiGreen
+                            captureState.isServiceRunning -> "● Servis Hazır" to GeminiGreen
+                            else -> "Kurulum Gerekli" to GeminiBlue
+                        }
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (captureState.isServiceRunning) GeminiGreen.copy(alpha = 0.2f) else GeminiBlue.copy(alpha = 0.2f))
+                                .background(badgeColor.copy(alpha = 0.2f))
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Text(
-                                text = if (captureState.isRecording) "🔴 Kayıt Sürüyor" else if (captureState.isServiceRunning) "Hazır" else "İzin Gerekli",
+                                text = badgeText,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (captureState.isRecording) GeminiRed else if (captureState.isServiceRunning) GeminiGreen else GeminiBlue
+                                color = badgeColor
                             )
                         }
                     }
@@ -486,7 +613,7 @@ fun ControlPanelTab(
                     Spacer(modifier = Modifier.height(14.dp))
 
                     Text(
-                        text = "Tıpkı orijinal Gemini Asistan gibi; Güç tuşuna basarak doğrudan Android OS seviyesinde ekran görüntüsü ve ekran kaydı alın. Kamuya açık galeriye yazılmaz, karşı tarafa (Instagram/Snapchat/WhatsApp) SIFIR BİLDİRİM gider.",
+                        text = "Tıpkı Gemini Asistan gibi ekranı doğrudan Asistan bağlamından izler. Ekran paylaşımı uyarısı vermeden sessizce fotoğraf ve ardışık karelerden MP4 video kaydeder; tüm dosyalar gizli uygulama galerisinde saklanır.",
                         fontSize = 12.sp,
                         color = TextSecondary,
                         lineHeight = 16.sp
@@ -498,7 +625,7 @@ fun ControlPanelTab(
                     Button(
                         onClick = {
                             try {
-                                val intent = Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS).apply {
+                                val intent = Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).apply {
                                     flags = Intent.FLAG_ACTIVITY_NEW_TASK
                                 }
                                 context.startActivity(intent)
@@ -513,35 +640,36 @@ fun ControlPanelTab(
                             }
                         },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = GeminiPurple,
-                            contentColor = Color.White
+                            containerColor = if (captureState.isAssistantActive) DarkSurfaceVariant else GeminiPurple,
+                            contentColor = if (captureState.isAssistantActive) GeminiGreen else Color.White
                         ),
+                        border = if (captureState.isAssistantActive) BorderStroke(1.dp, GeminiGreen) else null,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("set_default_assistant_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.PlayArrow,
+                            imageVector = if (captureState.isAssistantActive) Icons.Default.CheckCircle else Icons.Default.PlayArrow,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "1. Varsayılan Asistan Olarak Ata (Güç Tuşu)",
+                            text = if (captureState.isAssistantActive) "✓ 1. Varsayılan Asistan Aktif (Sessiz Mod)" else "1. Varsayılan Asistan Olarak Ata (Zorunlu)",
                             fontWeight = FontWeight.Bold
                         )
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // 2. Buton: Ekran Video Kaydı İzni (MediaProjection)
+                    // 2. Buton: İsteğe Bağlı Ekran Video Kaydı İzni (MediaProjection)
                     Button(
                         onClick = onRequestMediaProjection,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (captureState.isProjectionReady) DarkSurfaceVariant else GeminiBlue,
                             contentColor = if (captureState.isProjectionReady) GeminiGreen else Color.White
                         ),
-                        border = if (captureState.isProjectionReady) androidx.compose.foundation.BorderStroke(1.dp, GeminiGreen) else null,
+                        border = if (captureState.isProjectionReady) BorderStroke(1.dp, GeminiGreen) else null,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("projection_permission_button")
@@ -554,7 +682,7 @@ fun ControlPanelTab(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (captureState.isProjectionReady) "✓ Ekran Kaydı İzni Verildi (Hazır)" else "2. Ekran Video Kaydı İznini Aç",
+                            text = if (captureState.isProjectionReady) "✓ Canlı Ekran Servisi Hazır (5 FPS)" else "2. İsteğe Bağlı: Yüksek Hızlı Ekran İzni",
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -566,7 +694,7 @@ fun ControlPanelTab(
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = DarkSurface),
-                border = androidx.compose.foundation.BorderStroke(1.dp, DarkBorder),
+                border = BorderStroke(1.dp, DarkBorder),
                 shape = RoundedCornerShape(16.dp)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -578,42 +706,39 @@ fun ControlPanelTab(
                     )
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // 1. Eylem: 2 Kez Hızlıca Güç Tuşuna Basma -> Ekran Videosu
                     ActionRuleItem(
                         badge = "2 KEZ HIZLICA BAS",
                         badgeColor = GeminiPurple,
-                        title = "Ekran Video Kaydını Başlatır / Durdurur",
-                        description = "Güç tuşuna 2 kez hızlıca basın. Sessizce saniyede 5 kare HD çekilmeye başlar; tekrar 2 kez basıldığında kayıt bitip MP4 video olarak kaydedilir. Karşı tarafa SIFIR bildirim gider."
+                        title = "Sessiz Ekran Videosunu Başlatır / Durdurur",
+                        description = "Güç tuşuna 2 kez hızlıca basın. Ekran paylaşımı uyarısı açmadan Asistan kareleri üzerinden sessizce video kaydetmeye başlar; tekrar 2 kez basınca MP4 video olarak galeriye kaydeder."
                     )
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // 2. Eylem: 1 Kez Basılı Tutma -> Ekran Görüntüsü
                     ActionRuleItem(
                         badge = "1 KEZ BASILI TUT",
                         badgeColor = GeminiCyan,
                         title = "Tek Kare Ekran Görüntüsü Alır",
-                        description = "Güç tuşuna 1 kez basılı tutun (Gemini Asistan). Tek bir sessiz anlık ekran görüntüsü alır ve kum havuzuna kaydeder."
+                        description = "Güç tuşuna 1 kez basılı tutun (Gemini Asistan). Tek bir sessiz anlık ekran görüntüsü alır ve uygulama içi gizli galeriye kaydeder."
                     )
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // 3. Eylem: Galeriye Aktarma Tuşu
                     ActionRuleItem(
                         badge = "GALERİYE AKTAR",
                         badgeColor = GeminiGreen,
-                        title = "İsteğe Bağlı Telefona Kaydetme",
-                        description = "Galeri sekmesindeki yeşil '✓ Galeriye Aktar' tuşu ile gizli kaydettiğiniz fotoğrafları ve videoları cihazın genel Fotoğraflar / Galeri albümüne tek tıkla aktarabilirsiniz."
+                        title = "Fotoğraf ve Videoları Telefona Aktarma",
+                        description = "Galeri sekmesindeki 'Galeriye Aktar' veya 'Tümünü Aktar' tuşu ile fotoğrafları ve videoları istediğiniz an telefonun genel Galerisine aktarabilirsiniz."
                     )
                 }
             }
         }
 
-        // 3. Hızlı Eylemler (Uygulama İçi Test)
+        // 3. Hızlı Eylemler ve Yüzen Bant Kontrolü
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = DarkSurface),
-                border = androidx.compose.foundation.BorderStroke(1.dp, DarkBorder),
+                border = BorderStroke(1.dp, DarkBorder),
                 shape = RoundedCornerShape(16.dp)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -626,13 +751,13 @@ fun ControlPanelTab(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Ses Kaydı Ayarı
+                    // Ses Kaydı Ayarı (Yalnızca Canlı Servis Modunda)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                             Icon(
                                 imageVector = Icons.Default.Mic,
                                 contentDescription = null,
@@ -641,9 +766,9 @@ fun ControlPanelTab(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Column {
-                                Text(text = "Mikrofon Sesi", color = TextPrimary, fontSize = 14.sp)
+                                Text(text = "Mikrofon Sesi (Canlı Mod)", color = TextPrimary, fontSize = 14.sp)
                                 Text(
-                                    text = if (includeAudio) "Video kaydına mikrofon sesi dahil edilir" else "Sessiz video kaydı",
+                                    text = if (includeAudio) "Canlı servis videosuna mikrofon sesi eklenir" else "Tamamen sessiz kayıt",
                                     fontSize = 11.sp,
                                     color = TextSecondary
                                 )
@@ -664,7 +789,7 @@ fun ControlPanelTab(
                     // Anlık Screenshot
                     Button(
                         onClick = { CaptureStateManager.triggerScreenshot() },
-                        enabled = captureState.isProjectionReady && captureState.isServiceRunning,
+                        enabled = canCaptureNow,
                         colors = ButtonDefaults.buttonColors(containerColor = GeminiBlue),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -672,7 +797,12 @@ fun ControlPanelTab(
                     ) {
                         Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Anlık Ekran Görüntüsü Al (ImageReader)")
+                        Text(
+                            if (captureState.isProjectionReady && captureState.isServiceRunning)
+                                "Anlık Ekran Görüntüsü Al (Canlı)"
+                            else
+                                "Sessiz Ekran Görüntüsü Al (Asistan)"
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
@@ -680,7 +810,7 @@ fun ControlPanelTab(
                     // Video Kayıt Butonu
                     Button(
                         onClick = { CaptureStateManager.triggerToggleRecording() },
-                        enabled = captureState.isProjectionReady && captureState.isServiceRunning,
+                        enabled = (canCaptureNow || captureState.isRecording) && !captureState.isEncodingVideo,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (captureState.isRecording) GeminiRed else GeminiPurple
                         ),
@@ -695,25 +825,71 @@ fun ControlPanelTab(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            if (captureState.isRecording) {
-                                val min = captureState.recordingDurationSec / 60
-                                val sec = captureState.recordingDurationSec % 60
-                                "Kaydı Durdur (${String.format("%02d:%02d", min, sec)})"
-                            } else {
-                                "Ekran Videosu Kaydı Başlat"
+                            when {
+                                captureState.isEncodingVideo -> "MP4 Video Hazırlanıyor..."
+                                captureState.isRecording -> {
+                                    val min = captureState.recordingDurationSec / 60
+                                    val sec = captureState.recordingDurationSec % 60
+                                    String.format(Locale.US, "Kaydı Durdur (%02d:%02d • %d kare)", min, sec, captureState.recordingFrameCount)
+                                }
+                                else -> "Sessiz Ekran Videosu Başlat"
                             }
                         )
                     }
 
-                    if (captureState.isServiceRunning) {
-                        Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Yüzen Gemini Bandı Aç/Kapat + Uygulama İçi Galeriye Git
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onToggleFloatingOverlay,
+                            border = BorderStroke(1.dp, if (captureState.isOverlayActive) GeminiRed else GeminiCyan),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = if (captureState.isOverlayActive) GeminiRed else GeminiCyan
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("toggle_overlay_button")
+                        ) {
+                            Icon(Icons.Default.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = when {
+                                    !hasOverlayPermission -> "Yüzen Bant İzni"
+                                    captureState.isOverlayActive -> "Bandı Kapat"
+                                    else -> "Yüzen Bant Aç"
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onOpenGallery,
+                            border = BorderStroke(1.dp, GeminiGreen),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = GeminiGreen),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("open_inapp_gallery_button")
+                        ) {
+                            Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Galeriyi Aç ($recentCapturesCount)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    if (captureState.isServiceRunning || captureState.isOverlayActive) {
+                        Spacer(modifier = Modifier.height(10.dp))
                         OutlinedButton(
                             onClick = onStopService,
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = GeminiRed),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, GeminiRed),
+                            border = BorderStroke(1.dp, GeminiRed),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Servisi Tamamen Durdur")
+                            Text("Canlı Servisi ve Bandı Durdur")
                         }
                     }
                 }
@@ -840,181 +1016,6 @@ fun PermissionItem(
 }
 
 @Composable
-fun GalleryTab(
-    items: List<CapturedMediaItem>,
-    onRefresh: () -> Unit,
-    onItemClick: (CapturedMediaItem) -> Unit,
-    onDelete: (CapturedMediaItem) -> Unit,
-    onShare: (CapturedMediaItem) -> Unit,
-    onExportToGallery: (CapturedMediaItem) -> Unit
-) {
-    if (items.isEmpty()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(32.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(
-                    imageVector = Icons.Default.CameraAlt,
-                    contentDescription = null,
-                    tint = TextSecondary,
-                    modifier = Modifier.size(64.dp)
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    text = "Henüz yakalanan bir görüntü veya video yok.",
-                    color = TextSecondary,
-                    style = MaterialTheme.typography.bodyLarge
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Güç tuşuna basarak veya uygulamadan ekran kaydı / görüntüsü alın.",
-                    color = TextSecondary.copy(alpha = 0.7f),
-                    fontSize = 12.sp
-                )
-            }
-        }
-    } else {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "${items.size} Yakalanan Dosya (Gizli Sandbox)",
-                    color = TextSecondary,
-                    fontSize = 13.sp
-                )
-                IconButton(onClick = onRefresh) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Yenile", tint = GeminiCyan)
-                }
-            }
-
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                contentPadding = PaddingValues(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(items, key = { it.id }) { item ->
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = DarkSurface),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, DarkBorder),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onItemClick(item) }
-                    ) {
-                        Column {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(1f)
-                                    .background(Color.Black)
-                            ) {
-                                AsyncImage(
-                                    model = item.uri,
-                                    contentDescription = item.name,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-
-                                // Video Rozeti
-                                if (item.isVideo) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.Center)
-                                            .size(40.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.Black.copy(alpha = 0.6f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.PlayArrow,
-                                            contentDescription = "Video Oynat",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    }
-                                }
-                            }
-
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Text(
-                                    text = item.name,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium,
-                                    color = TextPrimary,
-                                    maxLines = 1
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())
-                                            .format(Date(item.dateAdded * 1000)),
-                                        fontSize = 10.sp,
-                                        color = TextSecondary
-                                    )
-
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        // Galeriye Aktarma Butonu
-                                        IconButton(
-                                            onClick = { onExportToGallery(item) },
-                                            modifier = Modifier.size(24.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.CheckCircle,
-                                                contentDescription = "Galeriye Aktar",
-                                                tint = GeminiGreen,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        IconButton(
-                                            onClick = { onShare(item) },
-                                            modifier = Modifier.size(24.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Share,
-                                                contentDescription = "Paylaş",
-                                                tint = GeminiCyan,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        IconButton(
-                                            onClick = { onDelete(item) },
-                                            modifier = Modifier.size(24.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Delete,
-                                                contentDescription = "Sil",
-                                                tint = GeminiRed,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun ArchitectureTab() {
     LazyColumn(
         modifier = Modifier
@@ -1025,19 +1026,19 @@ fun ArchitectureTab() {
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = DarkSurface),
-                border = androidx.compose.foundation.BorderStroke(1.dp, DarkBorder),
+                border = BorderStroke(1.dp, DarkBorder),
                 shape = RoundedCornerShape(16.dp)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Doğrudan Bellek Katmanı Mimarisi",
+                        text = "Sessiz Asistan & Bellek Mimarisi",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = GeminiCyan
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Bu uygulama klasik 'Activity.ScreenCaptureCallback' veya sistem ekran görüntüsü API'lerini tetiklemez. Doğrudan SurfaceFlinger grafik tamponunu okur:",
+                        text = "Bu uygulama klasik ekran görüntüsü/kayıt bildirim API'lerini veya kamuya açık MediaStore dizinlerini otomatik tetiklemez:",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary
                     )
@@ -1048,32 +1049,32 @@ fun ArchitectureTab() {
         item {
             ArchStepItem(
                 step = "1",
-                title = "VirtualDisplay (DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR)",
-                desc = "MediaProjection oturumu aracılığıyla fiziksel ekranın SurfaceFlinger çıkışını aynalayan bir sanal ekran oluşturulur."
+                title = "Dijital Asistan Ekran Bağlamı (VoiceInteractionSession)",
+                desc = "Cihazın Varsayılan Asistanı olarak ekran paylaşımı izni istemeden tekli fotoğraf ve ardışık sessiz video kareleri yakalar."
             )
         }
 
         item {
             ArchStepItem(
                 step = "2",
-                title = "ImageReader & PixelFormat.RGBA_8888",
-                desc = "VirtualDisplay'in hedef Surface'ı ImageReader'a bağlanır. En güncel kare acquireLatestImage() ile bellekten alınır."
+                title = "Güç Tuşu Hızlı Çift Basma Algılama",
+                desc = "ACTION_SCREEN_OFF -> ACTION_SCREEN_ON zaman farkını (80-2000ms) analiz ederek sessiz burst MP4 video kaydını başlatıp durdurur."
             )
         }
 
         item {
             ArchStepItem(
                 step = "3",
-                title = "RowStride & PixelStride Hizalaması (FrameCaptureHelper)",
-                desc = "Grafik sürücüsü bellek hizalama padding'ini (rowStride - pixelStride * width) otomatik olarak kırparak saf Bitmap oluşturur."
+                title = "Gerçek Zamanlı H.264 MP4 Kodlayıcı (FrameVideoEncoder)",
+                desc = "Yakalanan kareleri kare zaman damgalarıyla MediaCodec + MediaMuxer üzerinden akıcı H.264 MP4 videoya dönüştürür."
             )
         }
 
         item {
             ArchStepItem(
                 step = "4",
-                title = "MediaRecorder Surface Geçişi",
-                desc = "Video kaydında VirtualDisplay surface'ı anında MediaRecorder'a yönlendirilir ve H264 MP4 olarak doğrudan depolanır."
+                title = "İzole Sandbox + İsteğe Bağlı Galeri Aktarımı",
+                desc = "Tüm medya uygulamanın özel dizininde (filesDir/captures) saklanır. Yalnızca siz 'Galeriye Aktar' dediğinizde MediaStore'a aktarılır."
             )
         }
     }
@@ -1103,105 +1104,6 @@ fun ArchStepItem(step: String, title: String, desc: String) {
             Text(text = title, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             Spacer(modifier = Modifier.height(4.dp))
             Text(text = desc, color = TextSecondary, fontSize = 12.sp)
-        }
-    }
-}
-
-@Composable
-fun MediaPreviewDialog(
-    item: CapturedMediaItem,
-    onDismiss: () -> Unit,
-    onShare: () -> Unit,
-    onExportToGallery: () -> Unit
-) {
-    val context = LocalContext.current
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = DarkSurface,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = item.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = TextPrimary,
-                        maxLines = 1
-                    )
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Kapat", tint = TextSecondary)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(9f / 16f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.Black),
-                    contentAlignment = Alignment.Center
-                ) {
-                    AsyncImage(
-                        model = item.uri,
-                        contentDescription = item.name,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
-                    )
-
-                    if (item.isVideo) {
-                        IconButton(
-                            onClick = {
-                                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(item.uri, "video/mp4")
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                context.startActivity(Intent.createChooser(viewIntent, "Videoyu Oynat"))
-                            },
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.7f))
-                        ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = GeminiCyan, modifier = Modifier.size(32.dp))
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(16.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Button(
-                        onClick = onExportToGallery,
-                        colors = ButtonDefaults.buttonColors(containerColor = GeminiGreen),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Galeriye Aktar", color = Color.Black, fontWeight = FontWeight.Bold)
-                    }
-
-                    Button(
-                        onClick = onShare,
-                        colors = ButtonDefaults.buttonColors(containerColor = GeminiCyan),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.Share, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Paylaş", color = Color.Black, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
         }
     }
 }

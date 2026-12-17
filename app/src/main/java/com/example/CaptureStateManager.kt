@@ -10,9 +10,12 @@ import kotlinx.coroutines.flow.asStateFlow
 data class CaptureState(
     val isProjectionReady: Boolean = false,
     val isServiceRunning: Boolean = false,
+    val isAssistantActive: Boolean = false,
     val isOverlayActive: Boolean = false,
     val isRecording: Boolean = false,
+    val isEncodingVideo: Boolean = false,
     val recordingDurationSec: Int = 0,
+    val recordingFrameCount: Int = 0,
     val lastCapturedImageUri: Uri? = null,
     val lastCapturedVideoUri: Uri? = null,
     val statusMessage: String? = null
@@ -21,6 +24,8 @@ data class CaptureState(
 sealed interface CaptureEvent {
     object TriggerScreenshot : CaptureEvent
     object TriggerToggleRecording : CaptureEvent
+    object TriggerStartRecording : CaptureEvent
+    object TriggerStopRecording : CaptureEvent
     data class ShowToast(val message: String) : CaptureEvent
     data class CaptureResult(val uri: Uri?) : CaptureEvent
     data class VideoResult(val uri: Uri?) : CaptureEvent
@@ -30,7 +35,7 @@ object CaptureStateManager {
     private val _state = MutableStateFlow(CaptureState())
     val state = _state.asStateFlow()
 
-    private val _events = MutableSharedFlow<CaptureEvent>(extraBufferCapacity = 10)
+    private val _events = MutableSharedFlow<CaptureEvent>(extraBufferCapacity = 16)
     val events = _events.asSharedFlow()
 
     // Store the MediaProjection permission result token
@@ -49,15 +54,24 @@ object CaptureStateManager {
         _state.value = _state.value.copy(isServiceRunning = running)
     }
 
+    fun updateAssistantActive(active: Boolean) {
+        _state.value = _state.value.copy(isAssistantActive = active)
+    }
+
     fun updateOverlayActive(active: Boolean) {
         _state.value = _state.value.copy(isOverlayActive = active)
     }
 
-    fun updateRecording(isRecording: Boolean, durationSec: Int = 0) {
+    fun updateRecording(isRecording: Boolean, durationSec: Int = 0, frameCount: Int = 0) {
         _state.value = _state.value.copy(
             isRecording = isRecording,
-            recordingDurationSec = durationSec
+            recordingDurationSec = durationSec,
+            recordingFrameCount = frameCount
         )
+    }
+
+    fun updateEncodingVideo(encoding: Boolean) {
+        _state.value = _state.value.copy(isEncodingVideo = encoding)
     }
 
     fun setLastCapturedImage(uri: Uri?) {
@@ -75,6 +89,7 @@ object CaptureStateManager {
     fun setLastCapturedVideo(uri: Uri?) {
         _state.value = _state.value.copy(
             lastCapturedVideoUri = uri,
+            isEncodingVideo = false,
             statusMessage = if (uri != null) "Video kaydı kaydedildi!" else null
         )
         _events.tryEmit(CaptureEvent.VideoResult(uri))
@@ -89,14 +104,14 @@ object CaptureStateManager {
     }
 
     fun triggerStartRecording() {
-        if (!_state.value.isRecording) {
-            _events.tryEmit(CaptureEvent.TriggerToggleRecording)
+        if (!_state.value.isRecording && !_state.value.isEncodingVideo) {
+            _events.tryEmit(CaptureEvent.TriggerStartRecording)
         }
     }
 
     fun triggerStopRecording() {
         if (_state.value.isRecording) {
-            _events.tryEmit(CaptureEvent.TriggerToggleRecording)
+            _events.tryEmit(CaptureEvent.TriggerStopRecording)
         }
     }
 

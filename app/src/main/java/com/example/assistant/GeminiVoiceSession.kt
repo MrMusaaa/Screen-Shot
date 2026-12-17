@@ -1,8 +1,9 @@
 package com.example.assistant
 
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -12,32 +13,32 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.service.voice.VoiceInteractionSession
 import android.util.Log
+import android.view.View
+import android.view.WindowManager
 import com.example.CaptureStateManager
 import com.example.FrameCaptureHelper
-import com.example.MainActivity
 
 /**
  * GeminiVoiceSession
- * 
- * Android Cihaz Asistanı (Power Tuşu Eylemleri):
- * 1. 1 kez basılı tutma -> Gizlice Ekran Görüntüsü Alır (Bildirimsiz)
- * 2. 2 kez hızlıca basma -> Gizlice Ekran Video Kaydını Başlatır
- * 3. Kayıt sırasında 2 kez basma -> Ekran Video Kaydını Durdurur ve Kaydeder
- * 
- * Tüm yakalamalar uygulamanın özel kum havuzuna (Sandbox) kaydedildiği için
- * Instagram, Snapchat, WhatsApp veya bankacılık uygulamaları karşı tarafa
- * ASLA bildirim gönderemez.
+ *
+ * Android Dijital Asistan oturumu:
+ * - Tamamen saydam, 0x0 ve dokunmayı engellemeyen pencere ile ekranda parlama yapmaz.
+ * - Asistan burst video kaydı modunda yakalanan her kareyi sessizce GeminiVoiceService'e aktarır.
+ * - Manuel asistan tetiklemesinde:
+ *   - 1 kez tetikleme -> Sessiz ekran görüntüsü
+ *   - Kayıt sırasında tetikleme veya kısa sürede 2. tetikleme -> Sessiz video kaydını başlat/durdur
  */
 class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
 
     companion object {
         private const val TAG = "GeminiVoiceSession"
 
+        const val EXTRA_BURST_FRAME = "is_burst_frame"
+        const val EXTRA_SINGLE_OVERLAY_SHOT = "is_single_overlay_shot"
+
         private val mainHandler = Handler(Looper.getMainLooper())
         private var lastTriggerTime: Long = 0L
-        private var lastStopPressTime: Long = 0L
         private var pendingScreenshotRunnable: Runnable? = null
-        private var pendingScreenshotBitmap: Bitmap? = null
 
         private fun vibratePulse(context: Context, pattern: LongArray) {
             try {
@@ -61,91 +62,132 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
         }
     }
 
+    private var isBurstFrameSession = false
+    private var isSingleOverlayShotSession = false
+
     override fun onCreate() {
         super.onCreate()
-        setTheme(android.R.style.Theme_DeviceDefault_NoActionBar)
+        setTheme(android.R.style.Theme_Translucent_NoTitleBar)
+        try {
+            window?.window?.apply {
+                setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                setDimAmount(0f)
+                setWindowAnimations(0)
+                addFlags(
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                )
+                setLayout(0, 0)
+            }
+        } catch (ignored: Exception) {}
+    }
+
+    override fun onCreateContentView(): View {
+        return View(context).apply {
+            alpha = 0f
+            isClickable = false
+            isFocusable = false
+        }
     }
 
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
+        isBurstFrameSession = args?.getBoolean(EXTRA_BURST_FRAME, false) == true
+        isSingleOverlayShotSession = args?.getBoolean(EXTRA_SINGLE_OVERLAY_SHOT, false) == true
+
+        // Programatik kare yakalama oturumu: sessizce onHandleScreenshot'ı bekle
+        if (isBurstFrameSession || isSingleOverlayShotSession) {
+            return
+        }
+
         val now = System.currentTimeMillis()
         val isRecording = CaptureStateManager.state.value.isRecording
 
         if (isRecording) {
-            // Kayıt devam ediyorsa asistanı açmak kaydı anında durdurur ve kaydeder
             CaptureStateManager.triggerStopRecording()
             vibratePulse(context, longArrayOf(0, 100, 80, 100))
-            CaptureStateManager.showToast("⏹ Ekran kaydı durduruldu ve gizlice kaydedildi!")
-            hide()
+            finish()
             return
         }
 
-        // DURUM A: Kayıt Yok (Ekran Görüntüsü veya Kayıt Başlatma)
         val timeSinceTrigger = now - lastTriggerTime
         if (timeSinceTrigger in 100..3500) {
-            // 2. Basış / Tetikleme Algılandı -> EKRAN KAYDINI BAŞLAT
+            // Kısa sürede 2. tetikleme -> Sessiz Asistan Video Kaydını Başlat
             lastTriggerTime = 0L
-            // Bekleyen ekran görüntüsü görevini iptal et
             pendingScreenshotRunnable?.let { mainHandler.removeCallbacks(it) }
             pendingScreenshotRunnable = null
-            pendingScreenshotBitmap = null
 
-            // Servisin ve iznin hazır olup olmadığını kontrol et
-            val state = CaptureStateManager.state.value
-            if (!state.isServiceRunning || !state.isProjectionReady) {
-                CaptureStateManager.showToast("⚠️ Ekran kaydı için lütfen uygulamadan bir defalık ekran iznini açın!")
-                val appIntent = Intent(context, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                }
-                context.startActivity(appIntent)
-                vibratePulse(context, longArrayOf(0, 150))
-                hide()
-                return
-            }
-
-            // Ekran kaydını başlat
             CaptureStateManager.triggerStartRecording()
             vibratePulse(context, longArrayOf(0, 80, 80, 80))
-            CaptureStateManager.showToast("🎥 Gizli Ekran Kaydı Başladı (Durdurmak için 2 kez basın)")
-            hide()
+            finish()
         } else {
-            // 1. Basış -> Ekran görüntüsü için zamanlayıcı kur
             lastTriggerTime = now
         }
     }
 
     override fun onHandleScreenshot(screenshot: Bitmap?) {
         super.onHandleScreenshot(screenshot)
-        if (screenshot == null) {
-            hide()
+
+        if (isBurstFrameSession) {
+            if (screenshot != null) {
+                GeminiVoiceService.onAssistantBurstFrame(context.applicationContext, screenshot)
+            } else {
+                GeminiVoiceService.onAssistantBurstNullFrame()
+            }
+            finish()
             return
         }
 
-        val isRecording = CaptureStateManager.state.value.isRecording
-        if (isRecording) {
-            hide()
-            return
-        }
-
-        // İkinci bir basış (ekran kaydı isteği) gelip gelmeyeceğini 750ms bekle
-        pendingScreenshotBitmap = screenshot
-        pendingScreenshotRunnable?.let { mainHandler.removeCallbacks(it) }
-
-        val runnable = Runnable {
-            if (!CaptureStateManager.state.value.isRecording) {
-                val uri = FrameCaptureHelper.saveBitmapToPrivateStorage(context, screenshot)
+        if (isSingleOverlayShotSession) {
+            if (screenshot != null) {
+                val uri = FrameCaptureHelper.saveBitmapToPrivateStorage(context.applicationContext, screenshot)
                 if (uri != null) {
                     vibratePulse(context, longArrayOf(0, 70))
                     CaptureStateManager.notifyCaptureResult(uri)
                     CaptureStateManager.showToast("📸 Ekran görüntüsü gizlice kaydedildi!")
+                } else {
+                    CaptureStateManager.notifyCaptureResult(null)
+                }
+            } else {
+                CaptureStateManager.notifyCaptureResult(null)
+                CaptureStateManager.showToast("⚠️ Asistan ekran görüntüsü alamadı. Lütfen cihaz Asistan ayarlarından 'Ekran görüntüsü kullan' iznini açın.")
+            }
+            finish()
+            return
+        }
+
+        if (screenshot == null) {
+            finish()
+            return
+        }
+
+        if (CaptureStateManager.state.value.isRecording) {
+            GeminiVoiceService.onAssistantBurstFrame(context.applicationContext, screenshot)
+            finish()
+            return
+        }
+
+        // Güvenli kopya oluşturup 750ms içinde ikinci tetikleme gelmezse kaydet
+        val appCtx = context.applicationContext
+        val safeBitmap = screenshot.copy(screenshot.config ?: Bitmap.Config.ARGB_8888, false)
+        pendingScreenshotRunnable?.let { mainHandler.removeCallbacks(it) }
+
+        val runnable = Runnable {
+            if (!CaptureStateManager.state.value.isRecording && !CaptureStateManager.state.value.isEncodingVideo) {
+                val uri = FrameCaptureHelper.saveBitmapToPrivateStorage(appCtx, safeBitmap)
+                if (uri != null) {
+                    vibratePulse(appCtx, longArrayOf(0, 70))
+                    CaptureStateManager.notifyCaptureResult(uri)
+                    CaptureStateManager.showToast("📸 Ekran görüntüsü gizlice kaydedildi!")
                 }
             }
-            pendingScreenshotBitmap = null
+            safeBitmap.recycle()
             pendingScreenshotRunnable = null
         }
 
         pendingScreenshotRunnable = runnable
         mainHandler.postDelayed(runnable, 750)
-        hide()
+        finish()
     }
 }

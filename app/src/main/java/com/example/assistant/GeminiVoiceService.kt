@@ -72,6 +72,9 @@ class GeminiVoiceService : VoiceInteractionService() {
         private var sessionDestroyedDeferred: CompletableDeferred<Unit>? = null
 
         @Volatile
+        private var activeBurstSession: GeminiVoiceSession? = null
+
+        @Volatile
         var recordingStartedAtMs: Long = 0L
             private set
 
@@ -79,6 +82,16 @@ class GeminiVoiceService : VoiceInteractionService() {
         private val pendingWriteJobs = mutableListOf<Job>()
         @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
         private val ioScope = CoroutineScope(Dispatchers.IO.limitedParallelism(2) + SupervisorJob())
+
+        fun registerActiveBurstSession(session: GeminiVoiceSession) {
+            activeBurstSession = session
+        }
+
+        fun clearActiveBurstSession(session: GeminiVoiceSession) {
+            if (activeBurstSession === session) {
+                activeBurstSession = null
+            }
+        }
 
         fun isAssistantDefault(context: Context): Boolean {
             return try {
@@ -335,15 +348,16 @@ class GeminiVoiceService : VoiceInteractionService() {
             val startTime = System.currentTimeMillis()
             var lastReportedSec = 0
 
-            // Önceki Asistan oturumunun tamamen kapanmasını bekle
+            // Önce varsa kapanmakta olan önceki oturumu bekle
             val pendingDestroy = sessionDestroyedDeferred
             if (pendingDestroy != null) {
-                withTimeoutOrNull(300) { pendingDestroy.await() }
+                withTimeoutOrNull(250) { pendingDestroy.await() }
             }
             delay(15)
 
-            // Önce sadece SHOW_WITH_SCREENSHOT dene (yandan sistem animasyonu ve AssistStructure yükünü tetiklemez);
-            // cihaz null döndürürse otomatik SHOW_WITH_ASSIST ekleyerek uyumluluğu koru.
+            // 1) Mevcut açık Asistan oturumunu yeniden kullanmayı dene -> Yeni oturum açma animasyonu (kenar beyazlıkları) oluşmaz!
+            // 2) Cihaz yeniden kullanımda kare döndürmezse otomatik klasik showSession'a düşer.
+            var canReuseActiveSession = activeBurstSession != null
             var useAssistFlag = false
             var screenshotOnlyFailures = 0
 
@@ -351,42 +365,77 @@ class GeminiVoiceService : VoiceInteractionService() {
                 val frameStart = System.currentTimeMillis()
                 val deferred = CompletableDeferred<Boolean>()
                 pendingFrameDeferred = deferred
-                val destroyWaiter = prepareForNextSession()
 
-                val showFlags = if (useAssistFlag) {
-                    VoiceInteractionSession.SHOW_WITH_ASSIST or VoiceInteractionSession.SHOW_WITH_SCREENSHOT
+                val reusable = if (canReuseActiveSession) activeBurstSession else null
+                var gotFrame = false
+
+                if (reusable != null) {
+                    try {
+                        val args = Bundle().apply {
+                            putBoolean(GeminiVoiceSession.EXTRA_BURST_FRAME, true)
+                            putBoolean(GeminiVoiceSession.EXTRA_KEEP_SESSION_ALIVE, true)
+                        }
+                        reusable.show(args, VoiceInteractionSession.SHOW_WITH_SCREENSHOT)
+                        gotFrame = withTimeoutOrNull(450) { deferred.await() } ?: false
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Oturum yeniden kullanım hatası, showSession'a geçiliyor: ${e.message}")
+                        gotFrame = false
+                    }
+                    pendingFrameDeferred = null
+
+                    if (!gotFrame) {
+                        canReuseActiveSession = false
+                        val destroyWaiter = prepareForNextSession()
+                        try {
+                            reusable.finish()
+                        } catch (_: Exception) {
+                            destroyWaiter.complete(Unit)
+                        }
+                        if (activeBurstSession === reusable) {
+                            activeBurstSession = null
+                        }
+                        withTimeoutOrNull(250) { destroyWaiter.await() }
+                        // Beklemeden hemen showSession fallback ile ilk kareyi dene
+                        continue
+                    }
                 } else {
-                    VoiceInteractionSession.SHOW_WITH_SCREENSHOT
-                }
-
-                try {
-                    val args = Bundle().apply {
-                        putBoolean(GeminiVoiceSession.EXTRA_BURST_FRAME, true)
+                    val destroyWaiter = prepareForNextSession()
+                    val showFlags = if (useAssistFlag) {
+                        VoiceInteractionSession.SHOW_WITH_ASSIST or VoiceInteractionSession.SHOW_WITH_SCREENSHOT
+                    } else {
+                        VoiceInteractionSession.SHOW_WITH_SCREENSHOT
                     }
-                    showSession(args, showFlags)
-                } catch (e: Exception) {
-                    Log.e(TAG, "showSession hatası: ${e.message}")
-                    deferred.complete(false)
-                    destroyWaiter.complete(Unit)
-                }
 
-                val gotFrame = withTimeoutOrNull(650) {
-                    deferred.await()
-                } ?: false
-                pendingFrameDeferred = null
-
-                if (!gotFrame && !useAssistFlag) {
-                    screenshotOnlyFailures++
-                    if (screenshotOnlyFailures >= 2) {
-                        useAssistFlag = true
-                        consecutiveNullFrames = 0
+                    try {
+                        val args = Bundle().apply {
+                            putBoolean(GeminiVoiceSession.EXTRA_BURST_FRAME, true)
+                            putBoolean(GeminiVoiceSession.EXTRA_KEEP_SESSION_ALIVE, false)
+                        }
+                        showSession(args, showFlags)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "showSession hatası: ${e.message}")
+                        deferred.complete(false)
+                        destroyWaiter.complete(Unit)
                     }
-                } else if (gotFrame) {
-                    screenshotOnlyFailures = 0
-                }
 
-                // Bir sonraki showSession öncesi oturumun tamamen kapanmasını bekle
-                withTimeoutOrNull(250) { destroyWaiter.await() }
+                    gotFrame = withTimeoutOrNull(650) {
+                        deferred.await()
+                    } ?: false
+                    pendingFrameDeferred = null
+
+                    if (!gotFrame && !useAssistFlag) {
+                        screenshotOnlyFailures++
+                        if (screenshotOnlyFailures >= 2) {
+                            useAssistFlag = true
+                            consecutiveNullFrames = 0
+                        }
+                    } else if (gotFrame) {
+                        screenshotOnlyFailures = 0
+                    }
+
+                    // Bir sonraki showSession öncesi oturumun tamamen kapanmasını bekle
+                    withTimeoutOrNull(250) { destroyWaiter.await() }
+                }
 
                 val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000).toInt()
                 if (elapsedSec != lastReportedSec) {
@@ -400,7 +449,6 @@ class GeminiVoiceService : VoiceInteractionService() {
                 }
 
                 // Kullanıcı tekrar basılı tutana kadar ASLA otomatik durdurma!
-                // Eğer cihaz arka plan showSession karesini engelliyorsa CPU harcamamak için bekleme süresini uzat.
                 val targetFps = CaptureStateManager.state.value.burstFps.coerceIn(6, 24)
                 val targetIntervalMs = if (!gotFrame && consecutiveNullFrames >= 3) {
                     700L
@@ -424,6 +472,11 @@ class GeminiVoiceService : VoiceInteractionService() {
         burstLoopJob = null
         pendingFrameDeferred?.complete(false)
         pendingFrameDeferred = null
+
+        try {
+            activeBurstSession?.finish()
+        } catch (_: Exception) {}
+        activeBurstSession = null
 
         CaptureStateManager.updateRecording(isRecording = false, durationSec = 0, frameCount = 0)
         CaptureStateManager.updateEncodingVideo(true)

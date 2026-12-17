@@ -34,6 +34,7 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
         private const val TAG = "GeminiVoiceSession"
 
         const val EXTRA_BURST_FRAME = "is_burst_frame"
+        const val EXTRA_KEEP_SESSION_ALIVE = "keep_session_alive"
         const val EXTRA_SINGLE_OVERLAY_SHOT = "is_single_overlay_shot"
 
         private val mainHandler = Handler(Looper.getMainLooper())
@@ -63,6 +64,7 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
     }
 
     private var isBurstFrameSession = false
+    private var keepSessionAlive = false
     private var isSingleOverlayShotSession = false
     private var handledScreenshot = false
 
@@ -113,6 +115,7 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
 
         handledScreenshot = false
         isBurstFrameSession = args?.getBoolean(EXTRA_BURST_FRAME, false) == true
+        keepSessionAlive = args?.getBoolean(EXTRA_KEEP_SESSION_ALIVE, false) == true
         isSingleOverlayShotSession = args?.getBoolean(EXTRA_SINGLE_OVERLAY_SHOT, false) == true
 
         // Programatik kare yakalama oturumu: sessizce onHandleScreenshot'ı bekle
@@ -170,7 +173,9 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
             } else {
                 GeminiVoiceService.onAssistantBurstNullFrame()
             }
-            finish()
+            if (!keepSessionAlive) {
+                finish()
+            }
             return
         }
 
@@ -209,11 +214,10 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
             return
         }
 
-        // Basılı tutunca ardışık kare video modu: ilk kareyi alır almaz sessiz video kaydını başlat!
+        // Basılı tutunca ardışık kare video modu: ilk kareyi alır almaz oturumu açık tutarak sessiz video kaydını başlat!
         if (currentState.assistantTriggerMode == AssistantTriggerMode.BURST_VIDEO) {
-            GeminiVoiceService.prepareForNextSession()
+            GeminiVoiceService.registerActiveBurstSession(this)
             GeminiVoiceService.startBurstWithInitialFrame(context.applicationContext, screenshot)
-            finish()
             return
         }
 
@@ -243,6 +247,7 @@ class GeminiVoiceSession(context: Context) : VoiceInteractionSession(context) {
     }
 
     override fun onDestroy() {
+        GeminiVoiceService.clearActiveBurstSession(this)
         GeminiVoiceService.notifySessionDestroyed(isBurstFrameSession, handledScreenshot)
         super.onDestroy()
     }

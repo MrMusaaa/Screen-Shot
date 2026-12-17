@@ -5,10 +5,15 @@ import android.media.MediaPlayer
 import android.widget.Toast
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +26,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -54,16 +60,20 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -80,9 +90,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -92,6 +106,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
 import com.example.ui.theme.DarkBorder
 import com.example.ui.theme.DarkSurface
@@ -113,6 +131,7 @@ enum class GalleryFilter {
     ALL, PHOTOS, VIDEOS
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InAppGalleryScreen(
     items: List<CapturedMediaItem>,
@@ -124,9 +143,11 @@ fun InAppGalleryScreen(
     onExportSingle: (CapturedMediaItem) -> Unit,
     onExportBatch: (List<CapturedMediaItem>) -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
     var activeFilter by remember { mutableStateOf(GalleryFilter.ALL) }
     var isSelectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var longPressedItem by remember { mutableStateOf<CapturedMediaItem?>(null) }
 
     val photoCount = remember(items) { items.count { !it.isVideo } }
     val videoCount = remember(items) { items.count { it.isVideo } }
@@ -397,6 +418,14 @@ fun InAppGalleryScreen(
                                 onOpenViewer(item, filteredItems)
                             }
                         },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            if (isSelectionMode) {
+                                selectedIds = if (isSelected) selectedIds - item.id else selectedIds + item.id
+                            } else {
+                                longPressedItem = item
+                            }
+                        },
                         onExportToGallery = { onExportSingle(item) },
                         onShare = { onShare(item) },
                         onDelete = { onDeleteSingle(item) }
@@ -405,14 +434,176 @@ fun InAppGalleryScreen(
             }
         }
     }
+
+    // Öğeye Basılı Tutunca Açılan Hızlı Seçenekler Menüsü
+    longPressedItem?.let { actionItem ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { longPressedItem = null },
+            sheetState = sheetState,
+            containerColor = DarkSurface,
+            contentColor = TextPrimary
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 20.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    AsyncImage(
+                        model = actionItem.thumbnailUri ?: actionItem.uri,
+                        contentDescription = actionItem.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.Black)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (actionItem.isVideo) "Sessiz Video Kaydı" else "Ekran Görüntüsü",
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "${SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date(actionItem.dateAdded * 1000))} • ${formatFileSize(actionItem.sizeBytes)}",
+                            color = TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+                HorizontalDivider(color = DarkBorder)
+                Spacer(modifier = Modifier.height(8.dp))
+
+                LongPressMenuActionRow(
+                    icon = Icons.Default.Download,
+                    iconTint = GeminiGreen,
+                    title = "Telefon Galerisine Kaydet",
+                    subtitle = "Cihazın normal Fotoğraflar/Videolar galerisine kopyalar",
+                    testTag = "sheet_export_item",
+                    onClick = {
+                        longPressedItem = null
+                        onExportSingle(actionItem)
+                    }
+                )
+
+                LongPressMenuActionRow(
+                    icon = Icons.Default.Share,
+                    iconTint = GeminiCyan,
+                    title = "Paylaş",
+                    subtitle = "Başka bir uygulamaya gönder",
+                    testTag = "sheet_share_item",
+                    onClick = {
+                        longPressedItem = null
+                        onShare(actionItem)
+                    }
+                )
+
+                LongPressMenuActionRow(
+                    icon = Icons.Default.CheckCircle,
+                    iconTint = GeminiPurple,
+                    title = "Birden Fazla Öğe Seç",
+                    subtitle = "Toplu silme veya toplu galeriye aktarma için seç",
+                    testTag = "sheet_multiselect_item",
+                    onClick = {
+                        longPressedItem = null
+                        isSelectionMode = true
+                        selectedIds = setOf(actionItem.id)
+                    }
+                )
+
+                LongPressMenuActionRow(
+                    icon = Icons.Default.Delete,
+                    iconTint = GeminiRed,
+                    title = "Sil",
+                    subtitle = "Bu dosyayı uygulama galerisinden kalıcı olarak kaldırır",
+                    textColor = GeminiRed,
+                    testTag = "sheet_delete_item",
+                    onClick = {
+                        longPressedItem = null
+                        onDeleteSingle(actionItem)
+                    }
+                )
+            }
+        }
+    }
 }
 
+@Composable
+private fun LongPressMenuActionRow(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    textColor: Color = TextPrimary,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        color = Color.Transparent,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(iconTint.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = textColor,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp
+                )
+                Text(
+                    text = subtitle,
+                    color = TextSecondary,
+                    fontSize = 11.sp
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun GalleryMediaCard(
     item: CapturedMediaItem,
     isSelectionMode: Boolean,
     isSelected: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onExportToGallery: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit
@@ -426,7 +617,11 @@ private fun GalleryMediaCard(
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clip(RoundedCornerShape(14.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .testTag("gallery_card_${item.id}")
     ) {
         Column {
@@ -618,6 +813,7 @@ fun FullscreenGalleryViewer(
     val pagerState = rememberPagerState(initialPage = startIndex, pageCount = { items.size })
     val currentItem = items.getOrNull(pagerState.currentPage) ?: items.first()
     var isExporting by remember { mutableStateOf(false) }
+    var showControls by remember { mutableStateOf(true) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -626,14 +822,31 @@ fun FullscreenGalleryViewer(
             decorFitsSystemWindows = false
         )
     ) {
+        // Sistem durum ve gezinti çubuklarını gerçek fotoğraf galerisi gibi gizle
+        val view = LocalView.current
+        DisposableEffect(view) {
+            val window = (view.parent as? DialogWindowProvider)?.window
+            val controller = window?.let { WindowInsetsControllerCompat(it, view) }
+            if (window != null) {
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+            }
+            controller?.apply {
+                systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                hide(WindowInsetsCompat.Type.systemBars())
+            }
+            onDispose {
+                controller?.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+
         BackHandler(onBack = onDismiss)
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF06080F))
+                .background(Color.Black)
         ) {
-            // Sayfalar Arası Kaydırılabilir Görüntüleyici
+            // Kenardan kenara tam ekran kaydırılabilir görüntüleyici
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize()
@@ -644,175 +857,184 @@ fun FullscreenGalleryViewer(
                     InAppVideoPlayer(
                         item = pageItem,
                         isActivePage = isActive,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .statusBarsPadding()
-                            .navigationBarsPadding()
-                            .padding(top = 60.dp, bottom = 84.dp)
+                        showControls = showControls,
+                        onToggleControls = { showControls = !showControls },
+                        modifier = Modifier.fillMaxSize()
                     )
                 } else {
                     ZoomableImageViewer(
                         item = pageItem,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .statusBarsPadding()
-                            .navigationBarsPadding()
-                            .padding(top = 60.dp, bottom = 84.dp)
+                        onSingleTap = { showControls = !showControls },
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
             }
 
-            // Üst Başlık Çubuğu
-            Surface(
-                color = Color.Black.copy(alpha = 0.65f),
+            // Üst Başlık Çubuğu (Ekrana dokununca gizlenir / açılır)
+            AnimatedVisibility(
+                visible = showControls,
+                enter = fadeIn(),
+                exit = fadeOut(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                Surface(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        IconButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.testTag("viewer_close_button")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "Geri Dön",
-                                tint = Color.White
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${pagerState.currentPage + 1} / ${items.size} • ${if (currentItem.isVideo) "Video" else "Fotoğraf"}",
-                                color = Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date(currentItem.dateAdded * 1000))} • ${formatFileSize(currentItem.sizeBytes)}",
-                                color = TextSecondary,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    if (currentItem.isVideo) {
-                        IconButton(
-                            onClick = {
-                                try {
-                                    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                                        setDataAndType(currentItem.uri, "video/mp4")
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    context.startActivity(Intent.createChooser(viewIntent, "Dış Oynatıcıda Aç"))
-                                } catch (e: Exception) {
-                                    Toast.makeText(context, "Dış oynatıcı açılamadı.", Toast.LENGTH_SHORT).show()
-                                }
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier.testTag("viewer_close_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Geri Dön",
+                                    tint = Color.White
+                                )
                             }
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                contentDescription = "Dış Oynatıcıda Aç",
-                                tint = GeminiCyan
-                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${pagerState.currentPage + 1} / ${items.size} • ${if (currentItem.isVideo) "Video" else "Fotoğraf"}",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(Date(currentItem.dateAdded * 1000))} • ${formatFileSize(currentItem.sizeBytes)}",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        if (currentItem.isVideo) {
+                            IconButton(
+                                onClick = {
+                                    try {
+                                        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(currentItem.uri, "video/mp4")
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(viewIntent, "Dış Oynatıcıda Aç"))
+                                    } catch (e: Exception) {
+                                        Toast.makeText(context, "Dış oynatıcı açılamadı.", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = "Dış Oynatıcıda Aç",
+                                    tint = GeminiCyan
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Alt Eylem Çubuğu
-            Surface(
-                color = Color.Black.copy(alpha = 0.78f),
+            // Alt Eylem Çubuğu (Ekrana dokununca gizlenir / açılır)
+            AnimatedVisibility(
+                visible = showControls,
+                enter = fadeIn(),
+                exit = fadeOut(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    color = Color.Black.copy(alpha = 0.72f),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Button(
-                        onClick = {
-                            if (!isExporting) {
-                                scope.launch {
-                                    isExporting = true
-                                    val ok = onExportToGallery(currentItem)
-                                    isExporting = false
-                                    Toast.makeText(
-                                        context,
-                                        if (ok) "✓ Telefon galerisine aktarıldı!" else "Galeriye aktarılamadı.",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = GeminiGreen),
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("viewer_export_button")
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (isExporting) {
-                            CircularProgressIndicator(
+                        Button(
+                            onClick = {
+                                if (!isExporting) {
+                                    scope.launch {
+                                        isExporting = true
+                                        val ok = onExportToGallery(currentItem)
+                                        isExporting = false
+                                        Toast.makeText(
+                                            context,
+                                            if (ok) "✓ Telefon galerisine aktarıldı!" else "Galeriye aktarılamadı.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = GeminiGreen),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("viewer_export_button")
+                        ) {
+                            if (isExporting) {
+                                CircularProgressIndicator(
+                                    color = Color.Black,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Download,
+                                    contentDescription = null,
+                                    tint = Color.Black,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isExporting) "Aktarılıyor..." else "Galeriye Aktar",
                                 color = Color.Black,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.Download,
-                                contentDescription = null,
-                                tint = Color.Black,
-                                modifier = Modifier.size(18.dp)
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
                             )
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isExporting) "Aktarılıyor..." else "Galeriye Aktar",
-                            color = Color.Black,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
-                    }
 
-                    OutlinedButton(
-                        onClick = { onShare(currentItem) },
-                        border = BorderStroke(1.dp, GeminiCyan),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = GeminiCyan),
-                        modifier = Modifier.testTag("viewer_share_button")
-                    ) {
-                        Icon(Icons.Default.Share, contentDescription = "Paylaş", modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Paylaş", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                        OutlinedButton(
+                            onClick = { onShare(currentItem) },
+                            border = BorderStroke(1.dp, GeminiCyan),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = GeminiCyan),
+                            modifier = Modifier.testTag("viewer_share_button")
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = "Paylaş", modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Paylaş", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
 
-                    IconButton(
-                        onClick = { onDelete(currentItem) },
-                        modifier = Modifier.testTag("viewer_delete_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = "Medyayı Sil",
-                            tint = GeminiRed
-                        )
+                        IconButton(
+                            onClick = { onDelete(currentItem) },
+                            modifier = Modifier.testTag("viewer_delete_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Medyayı Sil",
+                                tint = GeminiRed
+                            )
+                        }
                     }
                 }
             }
@@ -823,6 +1045,7 @@ fun FullscreenGalleryViewer(
 @Composable
 private fun ZoomableImageViewer(
     item: CapturedMediaItem,
+    onSingleTap: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var scale by remember(item.id) { mutableFloatStateOf(1f) }
@@ -830,8 +1053,10 @@ private fun ZoomableImageViewer(
 
     Box(
         modifier = modifier
+            .background(Color.Black)
             .pointerInput(item.id) {
                 detectTapGestures(
+                    onTap = { onSingleTap() },
                     onDoubleTap = {
                         if (scale > 1.2f) {
                             scale = 1f
@@ -880,6 +1105,8 @@ private fun ZoomableImageViewer(
 private fun InAppVideoPlayer(
     item: CapturedMediaItem,
     isActivePage: Boolean,
+    showControls: Boolean,
+    onToggleControls: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var videoViewRef by remember(item.id) { mutableStateOf<VideoView?>(null) }
@@ -928,94 +1155,86 @@ private fun InAppVideoPlayer(
         }
     }
 
-    Column(
-        modifier = modifier.padding(horizontal = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black),
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color.Black),
-            contentAlignment = Alignment.Center
-        ) {
-            if (hasError) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(24.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Videocam,
-                        contentDescription = null,
-                        tint = GeminiRed,
-                        modifier = Modifier.size(48.dp)
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = "Bu video dahili oynatıcıda açılamadı.",
-                        color = TextPrimary,
-                        textAlign = TextAlign.Center
-                    )
-                }
-            } else {
-                AndroidView(
-                    factory = { ctx ->
-                        VideoView(ctx).apply {
-                            val path = item.file?.absolutePath
-                            if (path != null) {
-                                setVideoPath(path)
-                            } else {
-                                setVideoURI(item.uri)
+        if (hasError) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(24.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Videocam,
+                    contentDescription = null,
+                    tint = GeminiRed,
+                    modifier = Modifier.size(48.dp)
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Bu video dahili oynatıcıda açılamadı.",
+                    color = TextPrimary,
+                    textAlign = TextAlign.Center
+                )
+            }
+        } else {
+            AndroidView(
+                factory = { ctx ->
+                    VideoView(ctx).apply {
+                        val path = item.file?.absolutePath
+                        if (path != null) {
+                            setVideoPath(path)
+                        } else {
+                            setVideoURI(item.uri)
+                        }
+                        setOnPreparedListener { mp: MediaPlayer ->
+                            isPrepared = true
+                            hasError = false
+                            val dur = mp.duration.coerceAtLeast(1)
+                            totalDurationMs = dur
+                            if (isActivePage) {
+                                start()
+                                isPlaying = true
+                                isCompleted = false
                             }
-                            setOnPreparedListener { mp: MediaPlayer ->
-                                isPrepared = true
-                                hasError = false
-                                val dur = mp.duration.coerceAtLeast(1)
-                                totalDurationMs = dur
-                                if (isActivePage) {
-                                    start()
-                                    isPlaying = true
-                                    isCompleted = false
-                                }
+                        }
+                        setOnCompletionListener {
+                            isPlaying = false
+                            isCompleted = true
+                            currentPosMs = totalDurationMs
+                        }
+                        setOnErrorListener { _, _, _ ->
+                            hasError = true
+                            isPlaying = false
+                            true
+                        }
+                        videoViewRef = this
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(onClick = onToggleControls)
+            )
+
+            if (!isPrepared) {
+                CircularProgressIndicator(color = GeminiCyan)
+            } else if (!isPlaying) {
+                IconButton(
+                    onClick = {
+                        val vv = videoViewRef
+                        if (vv != null && isPrepared && !hasError) {
+                            if (isCompleted) {
+                                vv.seekTo(0)
+                                isCompleted = false
                             }
-                            setOnCompletionListener {
-                                isPlaying = false
-                                isCompleted = true
-                                currentPosMs = totalDurationMs
-                            }
-                            setOnErrorListener { _, _, _ ->
-                                hasError = true
-                                isPlaying = false
-                                true
-                            }
-                            videoViewRef = this
+                            vv.start()
+                            isPlaying = true
                         }
                     },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable {
-                            val vv = videoViewRef
-                            if (vv != null && isPrepared && !hasError) {
-                                if (vv.isPlaying) {
-                                    vv.pause()
-                                    isPlaying = false
-                                } else {
-                                    if (isCompleted) {
-                                        vv.seekTo(0)
-                                        isCompleted = false
-                                    }
-                                    vv.start()
-                                    isPlaying = true
-                                }
-                            }
-                        }
-                )
-
-                if (!isPrepared) {
-                    CircularProgressIndicator(color = GeminiCyan)
-                } else if (!isPlaying) {
+                    modifier = Modifier.size(72.dp)
+                ) {
                     Box(
                         modifier = Modifier
                             .size(64.dp)
@@ -1035,14 +1254,22 @@ private fun InAppVideoPlayer(
             }
         }
 
-        // Özel Video Kontrol Çubuğu
-        if (!hasError) {
+        // Özel Video Kontrol Çubuğu (Alt eylem çubuğunun hemen üstünde yüzer, dokununca gizlenir)
+        AnimatedVisibility(
+            visible = !hasError && showControls,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp)
+                .padding(bottom = 72.dp)
+        ) {
             Surface(
-                color = DarkSurface.copy(alpha = 0.9f),
+                color = Color.Black.copy(alpha = 0.72f),
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 8.dp)
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier

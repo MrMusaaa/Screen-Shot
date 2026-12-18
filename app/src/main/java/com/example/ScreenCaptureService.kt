@@ -118,19 +118,15 @@ class ScreenCaptureService : Service() {
 
         // Dinleyici: CaptureStateManager üzerindeki aksiyonları dinle (yalnızca MediaProjection aktifse)
         CaptureStateManager.events.onEach { event ->
-            val currentState = CaptureStateManager.state.value
-            val otherSourceRecording = currentState.isRecording &&
-                currentState.recordingSource != RecordingSource.NONE &&
-                currentState.recordingSource != RecordingSource.PROJECTION
-            if (mediaProjection != null && !otherSourceRecording) {
+            if (mediaProjection != null) {
                 when (event) {
                     is CaptureEvent.TriggerScreenshot -> takeScreenshot()
                     is CaptureEvent.TriggerToggleRecording -> toggleRecording()
                     is CaptureEvent.TriggerStartRecording -> {
-                        if (!currentState.isRecording) startRecording()
+                        if (!CaptureStateManager.state.value.isRecording) startRecording()
                     }
                     is CaptureEvent.TriggerStopRecording -> {
-                        if (currentState.isRecording) stopRecording()
+                        if (CaptureStateManager.state.value.isRecording) stopRecording()
                     }
                     else -> {}
                 }
@@ -139,14 +135,8 @@ class ScreenCaptureService : Service() {
 
         // Dinleyici: Kayıt süresini CaptureStateManager'a aktar
         mediaRecorderManager?.recordingSeconds?.onEach { sec ->
-            if (CaptureStateManager.state.value.isRecording &&
-                CaptureStateManager.state.value.recordingSource == RecordingSource.PROJECTION
-            ) {
-                CaptureStateManager.updateRecording(
-                    isRecording = true,
-                    durationSec = sec,
-                    source = RecordingSource.PROJECTION
-                )
+            if (CaptureStateManager.state.value.isRecording) {
+                CaptureStateManager.updateRecording(isRecording = true, durationSec = sec)
             }
         }?.launchIn(serviceScope)
     }
@@ -411,12 +401,7 @@ class ScreenCaptureService : Service() {
             recorder.startRecording()
             isHardwareRecording = true
 
-            CaptureStateManager.updateRecording(
-                isRecording = true,
-                durationSec = 0,
-                frameCount = 0,
-                source = RecordingSource.PROJECTION
-            )
+            CaptureStateManager.updateRecording(isRecording = true, durationSec = 0, frameCount = 0)
             updateNotification("Donanımsal $targetFps FPS ekran kaydı sürüyor...")
             vibrateFeedback(longArrayOf(0, 80, 80, 80))
             if (!CaptureStateManager.state.value.silentHapticOnly) {
@@ -435,8 +420,7 @@ class ScreenCaptureService : Service() {
                         CaptureStateManager.updateRecording(
                             isRecording = true,
                             durationSec = lastSec,
-                            frameCount = lastSec * targetFps,
-                            source = RecordingSource.PROJECTION
+                            frameCount = lastSec * targetFps
                         )
                     }
                 }

@@ -1,5 +1,3 @@
 <resources>
     <string name="app_name">Screen Capture Overlay</string>
-    <string name="accessibility_service_label">Ekran Yakalama (Alternatif Test)</string>
-    <string name="accessibility_service_description">Ekran paylaşımı uyarısı olmadan isteğe bağlı alternatif ekran görüntüsü ve kare video kaydı almak için kullanılır. Yalnızca siz başlattığınızda ekran karesi yakalar.</string>
 </resources>

@@ -13,21 +13,12 @@ enum class AssistantTriggerMode {
     SINGLE_SHOT
 }
 
-enum class RecordingSource {
-    NONE,
-    ASSISTANT,
-    PROJECTION,
-    ACCESSIBILITY
-}
-
 data class CaptureState(
     val isProjectionReady: Boolean = false,
     val isServiceRunning: Boolean = false,
     val isAssistantActive: Boolean = false,
-    val isAccessibilityActive: Boolean = false,
     val isOverlayActive: Boolean = false,
     val isRecording: Boolean = false,
-    val recordingSource: RecordingSource = RecordingSource.NONE,
     val isEncodingVideo: Boolean = false,
     val recordingDurationSec: Int = 0,
     val recordingFrameCount: Int = 0,
@@ -44,8 +35,6 @@ sealed interface CaptureEvent {
     object TriggerToggleRecording : CaptureEvent
     object TriggerStartRecording : CaptureEvent
     object TriggerStopRecording : CaptureEvent
-    object TriggerAccessibilityScreenshot : CaptureEvent
-    object TriggerAccessibilityToggleRecording : CaptureEvent
     data class ShowToast(val message: String) : CaptureEvent
     data class CaptureResult(val uri: Uri?) : CaptureEvent
     data class VideoResult(val uri: Uri?) : CaptureEvent
@@ -125,28 +114,13 @@ object CaptureStateManager {
         _state.value = _state.value.copy(isAssistantActive = active)
     }
 
-    fun updateAccessibilityActive(active: Boolean) {
-        _state.value = _state.value.copy(isAccessibilityActive = active)
-    }
-
     fun updateOverlayActive(active: Boolean) {
         _state.value = _state.value.copy(isOverlayActive = active)
     }
 
-    fun updateRecording(
-        isRecording: Boolean,
-        durationSec: Int = 0,
-        frameCount: Int = 0,
-        source: RecordingSource? = null
-    ) {
-        val resolvedSource = if (!isRecording) {
-            RecordingSource.NONE
-        } else {
-            source ?: _state.value.recordingSource
-        }
+    fun updateRecording(isRecording: Boolean, durationSec: Int = 0, frameCount: Int = 0) {
         _state.value = _state.value.copy(
             isRecording = isRecording,
-            recordingSource = resolvedSource,
             recordingDurationSec = durationSec,
             recordingFrameCount = frameCount
         )
@@ -172,7 +146,6 @@ object CaptureStateManager {
         _state.value = _state.value.copy(
             lastCapturedVideoUri = uri,
             isEncodingVideo = false,
-            recordingSource = RecordingSource.NONE,
             statusMessage = if (uri != null) "Video kaydı kaydedildi!" else null
         )
         _events.tryEmit(CaptureEvent.VideoResult(uri))
@@ -196,14 +169,6 @@ object CaptureStateManager {
         if (_state.value.isRecording) {
             _events.tryEmit(CaptureEvent.TriggerStopRecording)
         }
-    }
-
-    fun triggerAccessibilityScreenshot() {
-        _events.tryEmit(CaptureEvent.TriggerAccessibilityScreenshot)
-    }
-
-    fun triggerAccessibilityToggleRecording() {
-        _events.tryEmit(CaptureEvent.TriggerAccessibilityToggleRecording)
     }
 
     fun showToast(message: String) {

@@ -499,8 +499,8 @@ class FloatingOverlayService : Service() {
     private fun handleAssistantScreenshot() {
         val currentState = CaptureStateManager.state.value
         val hasProjection = currentState.isServiceRunning && currentState.isProjectionReady
-        if (!hasProjection && !currentState.isAssistantActive && !currentState.isAccessibilityActive) {
-            Toast.makeText(this, "Lütfen önce Varsayılan Asistanı, Erişilebilirliği veya Ekran İznini açın!", Toast.LENGTH_LONG).show()
+        if (!hasProjection && !currentState.isAssistantActive) {
+            Toast.makeText(this, "Lütfen önce Varsayılan Asistanı veya Ekran İznini açın!", Toast.LENGTH_LONG).show()
             startActivity(Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             })
@@ -523,8 +523,8 @@ class FloatingOverlayService : Service() {
     private fun handleAssistantVideoToggle() {
         val currentState = CaptureStateManager.state.value
         val hasProjection = currentState.isServiceRunning && currentState.isProjectionReady
-        if (!hasProjection && !currentState.isAssistantActive && !currentState.isAccessibilityActive && !currentState.isRecording) {
-            Toast.makeText(this, "Lütfen önce Varsayılan Asistanı, Erişilebilirliği veya Ekran İznini açın!", Toast.LENGTH_LONG).show()
+        if (!hasProjection && !currentState.isAssistantActive && !currentState.isRecording) {
+            Toast.makeText(this, "Lütfen önce Varsayılan Asistanı veya Ekran İznini açın!", Toast.LENGTH_LONG).show()
             startActivity(Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             })

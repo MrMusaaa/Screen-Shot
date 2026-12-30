@@ -13,6 +13,11 @@ enum class AssistantTriggerMode {
     SINGLE_SHOT
 }
 
+enum class RecordingResolutionPreset(val shortEdge: Int, val label: String) {
+    HD_720(720, "720×1600 (Önerilen)"),
+    FHD_1080(1080, "1080×2400 (FHD)")
+}
+
 data class CaptureState(
     val isProjectionReady: Boolean = false,
     val isServiceRunning: Boolean = false,
@@ -24,6 +29,10 @@ data class CaptureState(
     val recordingFrameCount: Int = 0,
     val assistantTriggerMode: AssistantTriggerMode = AssistantTriggerMode.BURST_VIDEO,
     val burstFps: Int = 30,
+    val resolutionPreset: RecordingResolutionPreset = RecordingResolutionPreset.HD_720,
+    val hideOverlayDuringRecording: Boolean = false,
+    val enablePerfTelemetry: Boolean = false,
+    val autoExportToGallery: Boolean = false,
     val silentHapticOnly: Boolean = true,
     val lastCapturedImageUri: Uri? = null,
     val lastCapturedVideoUri: Uri? = null,
@@ -43,8 +52,12 @@ sealed interface CaptureEvent {
 object CaptureStateManager {
     private const val PREFS_NAME = "assistant_capture_prefs"
     private const val KEY_TRIGGER_MODE = "trigger_mode"
-    private const val KEY_BURST_FPS = "burst_fps_v3"
+    private const val KEY_BURST_FPS = "burst_fps_v4"
     private const val KEY_SILENT_HAPTIC = "silent_haptic_only"
+    private const val KEY_RESOLUTION_PRESET = "resolution_preset"
+    private const val KEY_HIDE_OVERLAY = "hide_overlay_during_recording"
+    private const val KEY_PERF_TELEMETRY = "enable_perf_telemetry"
+    private const val KEY_AUTO_EXPORT = "auto_export_to_gallery"
 
     private val _state = MutableStateFlow(CaptureState())
     val state = _state.asStateFlow()
@@ -64,11 +77,25 @@ object CaptureStateManager {
         } catch (e: Exception) {
             AssistantTriggerMode.BURST_VIDEO
         }
-        val fps = prefs.getInt(KEY_BURST_FPS, 30).coerceIn(6, 60)
+        val resName = prefs.getString(KEY_RESOLUTION_PRESET, RecordingResolutionPreset.HD_720.name)
+        val resPreset = try {
+            RecordingResolutionPreset.valueOf(resName ?: RecordingResolutionPreset.HD_720.name)
+        } catch (e: Exception) {
+            RecordingResolutionPreset.HD_720
+        }
+        val fps = prefs.getInt(KEY_BURST_FPS, 30).coerceIn(12, 60)
         val silentHaptic = prefs.getBoolean(KEY_SILENT_HAPTIC, true)
+        val hideOverlay = prefs.getBoolean(KEY_HIDE_OVERLAY, false)
+        val perfEnabled = prefs.getBoolean(KEY_PERF_TELEMETRY, false)
+        val autoExport = prefs.getBoolean(KEY_AUTO_EXPORT, false)
+        PerfTelemetry.enabled = perfEnabled
         _state.value = _state.value.copy(
             assistantTriggerMode = mode,
             burstFps = fps,
+            resolutionPreset = resPreset,
+            hideOverlayDuringRecording = hideOverlay,
+            enablePerfTelemetry = perfEnabled,
+            autoExportToGallery = autoExport,
             silentHapticOnly = silentHaptic
         )
     }
@@ -82,12 +109,45 @@ object CaptureStateManager {
     }
 
     fun setBurstFps(context: Context, fps: Int) {
-        val safeFps = fps.coerceIn(6, 60)
+        val safeFps = fps.coerceIn(12, 60)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putInt(KEY_BURST_FPS, safeFps)
             .apply()
         _state.value = _state.value.copy(burstFps = safeFps)
+    }
+
+    fun setResolutionPreset(context: Context, preset: RecordingResolutionPreset) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_RESOLUTION_PRESET, preset.name)
+            .apply()
+        _state.value = _state.value.copy(resolutionPreset = preset)
+    }
+
+    fun setHideOverlayDuringRecording(context: Context, hide: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_HIDE_OVERLAY, hide)
+            .apply()
+        _state.value = _state.value.copy(hideOverlayDuringRecording = hide)
+    }
+
+    fun setEnablePerfTelemetry(context: Context, enabled: Boolean) {
+        PerfTelemetry.enabled = enabled
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_PERF_TELEMETRY, enabled)
+            .apply()
+        _state.value = _state.value.copy(enablePerfTelemetry = enabled)
+    }
+
+    fun setAutoExportToGallery(context: Context, autoExport: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_AUTO_EXPORT, autoExport)
+            .apply()
+        _state.value = _state.value.copy(autoExportToGallery = autoExport)
     }
 
     fun setSilentHapticOnly(context: Context, silentOnly: Boolean) {

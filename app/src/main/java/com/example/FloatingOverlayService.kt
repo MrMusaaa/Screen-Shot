@@ -21,6 +21,7 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.util.Log
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -98,6 +99,16 @@ class FloatingOverlayService : Service() {
     private var screenWidth = 1080
     private var screenHeight = 1920
     private var isBandVisible = true
+    private var hiddenForRecording = false
+    private var lastBandUiMode = BandUiMode.IDLE
+    private var lastTimerText = ""
+
+    private enum class BandUiMode {
+        IDLE,
+        RECORDING,
+        ENCODING,
+        RESULT
+    }
 
     // Sürükleme değişkenleri (Orb için)
     private var initialX = 0
@@ -184,7 +195,9 @@ class FloatingOverlayService : Service() {
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             layoutType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
@@ -401,7 +414,9 @@ class FloatingOverlayService : Service() {
             orbSize,
             orbSize,
             layoutType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -508,16 +523,16 @@ class FloatingOverlayService : Service() {
             return
         }
 
-        // Butonları derhal gizle (fotoğrafta sadece şık bant gözüksün, SS butonu asla çıkmasın)
-        bandButtonsContainer?.visibility = View.INVISIBLE
-
-        // EMNİYET ZAMANLAYICISI: 3 saniye sonra butonlar her koşulda geri gelir, asla kaybolmaz!
+        // Tekli SS'te 1 kez gizle -> 2 vsync bekle -> çek -> sonuçta geri göster
+        bandButtonsContainer?.alpha = 0f
         mainHandler.removeCallbacks(safetyButtonRestorer)
-        mainHandler.postDelayed(safetyButtonRestorer, 3000)
+        mainHandler.postDelayed(safetyButtonRestorer, 2500)
 
-        mainHandler.postDelayed({
-            CaptureStateManager.triggerScreenshot()
-        }, 120)
+        Choreographer.getInstance().postFrameCallback {
+            Choreographer.getInstance().postFrameCallback {
+                CaptureStateManager.triggerScreenshot()
+            }
+        }
     }
 
     private fun handleAssistantVideoToggle() {
@@ -583,31 +598,57 @@ class FloatingOverlayService : Service() {
 
     private fun handleStateUpdate(state: CaptureState) {
         mainHandler.post {
+            // "Kayda butonu dahil etme" seçeneği: kayıt boyunca TEK SEFERDE gizle, bitince geri aç
+            val shouldHideForRecording = state.isRecording && state.hideOverlayDuringRecording
+            if (shouldHideForRecording && !hiddenForRecording) {
+                hiddenForRecording = true
+                assistantBandLayout?.alpha = 0f
+                floatingOrbLayout?.alpha = 0f
+            } else if (!shouldHideForRecording && hiddenForRecording) {
+                hiddenForRecording = false
+                assistantBandLayout?.alpha = 1f
+                floatingOrbLayout?.alpha = 1f
+            }
+
             when {
                 state.isRecording -> {
-                    bandButtonsContainer?.visibility = View.GONE
-                    bandResultContainer?.visibility = View.GONE
-                    bandRecordingContainer?.visibility = View.VISIBLE
-                    stopRecordingPill?.visibility = View.VISIBLE
+                    if (lastBandUiMode != BandUiMode.RECORDING) {
+                        lastBandUiMode = BandUiMode.RECORDING
+                        bandButtonsContainer?.alpha = 1f
+                        bandButtonsContainer?.visibility = View.GONE
+                        bandResultContainer?.visibility = View.GONE
+                        bandRecordingContainer?.visibility = View.VISIBLE
+                        stopRecordingPill?.visibility = View.VISIBLE
+                    }
                     val m = state.recordingDurationSec / 60
                     val s = state.recordingDurationSec % 60
-                    recordingTimerText?.text = if (state.recordingFrameCount > 0) {
-                        String.format("Kayıt: %02d:%02d • %d kare", m, s, state.recordingFrameCount)
+                    val formatted = if (state.recordingFrameCount > 0) {
+                        String.format(java.util.Locale.US, "Kayıt: %02d:%02d • %d kare", m, s, state.recordingFrameCount)
                     } else {
-                        String.format("Kayıt: %02d:%02d", m, s)
+                        String.format(java.util.Locale.US, "Kayıt: %02d:%02d", m, s)
+                    }
+                    if (formatted != lastTimerText) {
+                        lastTimerText = formatted
+                        recordingTimerText?.text = formatted
                     }
                 }
                 state.isEncodingVideo -> {
-                    bandButtonsContainer?.visibility = View.GONE
-                    bandResultContainer?.visibility = View.GONE
-                    bandRecordingContainer?.visibility = View.VISIBLE
-                    stopRecordingPill?.visibility = View.GONE
-                    recordingTimerText?.text = "⏳ MP4 Video Hazırlanıyor..."
+                    if (lastBandUiMode != BandUiMode.ENCODING) {
+                        lastBandUiMode = BandUiMode.ENCODING
+                        bandButtonsContainer?.visibility = View.GONE
+                        bandResultContainer?.visibility = View.GONE
+                        bandRecordingContainer?.visibility = View.VISIBLE
+                        stopRecordingPill?.visibility = View.GONE
+                        lastTimerText = "⏳ MP4 Video Hazırlanıyor..."
+                        recordingTimerText?.text = lastTimerText
+                    }
                 }
                 else -> {
-                    bandRecordingContainer?.visibility = View.GONE
-                    stopRecordingPill?.visibility = View.VISIBLE
-                    if (bandResultContainer?.visibility != View.VISIBLE) {
+                    if (lastBandUiMode != BandUiMode.RESULT && lastBandUiMode != BandUiMode.IDLE) {
+                        lastBandUiMode = BandUiMode.IDLE
+                        bandButtonsContainer?.alpha = 1f
+                        bandRecordingContainer?.visibility = View.GONE
+                        stopRecordingPill?.visibility = View.VISIBLE
                         bandButtonsContainer?.visibility = View.VISIBLE
                     }
                 }
@@ -618,7 +659,9 @@ class FloatingOverlayService : Service() {
     private fun showResultBanner(mediaUri: Uri, isVideo: Boolean) {
         lastBannerUri = mediaUri
         lastBannerIsVideo = isVideo
+        lastBandUiMode = BandUiMode.RESULT
 
+        bandButtonsContainer?.alpha = 1f
         bandButtonsContainer?.visibility = View.GONE
         bandRecordingContainer?.visibility = View.GONE
         bandResultContainer?.visibility = View.VISIBLE
@@ -670,6 +713,9 @@ class FloatingOverlayService : Service() {
 
     private fun resetBandToIdle() {
         mainHandler.post {
+            lastBandUiMode = BandUiMode.IDLE
+            lastTimerText = ""
+            bandButtonsContainer?.alpha = 1f
             bandResultContainer?.visibility = View.GONE
             bandRecordingContainer?.visibility = View.GONE
             bandButtonsContainer?.visibility = View.VISIBLE

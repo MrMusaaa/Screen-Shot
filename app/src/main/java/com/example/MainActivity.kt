@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ScreenShare
+import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FiberManualRecord
@@ -45,8 +46,10 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -715,52 +718,127 @@ fun ControlPanelTab(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
+                    val perfSnap by PerfTelemetry.snapshot.collectAsState()
+                    val deviceSupports60At720 = remember {
+                        SurfaceVideoEncoder.isRateSupported(720, 1600, 60)
+                    }
+                    val deviceSupports60At1080 = remember {
+                        SurfaceVideoEncoder.isRateSupported(1080, 2400, 60)
+                    }
+                    val activeSupports60 = if (captureState.resolutionPreset == RecordingResolutionPreset.HD_720) {
+                        deviceSupports60At720
+                    } else {
+                        deviceSupports60At1080
+                    }
+
                     Text(
-                        text = "Kare Yakalama Hızı (Hedef: ${captureState.burstFps} FPS)",
+                        text = "Çözünürlük (Mod 2 • 16-Piksel Makroblok Hizalı)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        RecordingResolutionPreset.entries.forEach { preset ->
+                            FilterChip(
+                                selected = captureState.resolutionPreset == preset,
+                                onClick = { CaptureStateManager.setResolutionPreset(context, preset) },
+                                label = { Text(preset.label, fontSize = 11.sp) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("res_chip_${preset.shortEdge}"),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = GeminiPurple.copy(alpha = 0.22f),
+                                    selectedLabelColor = GeminiCyan,
+                                    labelColor = TextSecondary
+                                )
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Text(
+                        text = "Kare Hızı Hedefi: ${captureState.burstFps} FPS" +
+                            if (captureState.burstFps >= 50 && !activeSupports60) " (Cihaz 30 FPS'ye düşürür)" else "",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = TextPrimary
                     )
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    val fpsRows = listOf(
-                        listOf(12 to "12 FPS (Hafif)", 24 to "24 FPS (Sinema)"),
-                        listOf(30 to "30 FPS (Akıcı)", 60 to "60 FPS (Ultra)")
+                    val fpsOptions = listOf(
+                        30 to "30 FPS (Varsayılan)",
+                        60 to if (activeSupports60) "60 FPS (Donanım)" else "60 FPS (Otomatik)"
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        fpsRows.forEach { rowOptions ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                rowOptions.forEach { (fps, label) ->
-                                    FilterChip(
-                                        selected = captureState.burstFps == fps,
-                                        onClick = { CaptureStateManager.setBurstFps(context, fps) },
-                                        label = { Text(label, fontSize = 11.sp) },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("fps_chip_$fps"),
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = GeminiCyan.copy(alpha = 0.2f),
-                                            selectedLabelColor = GeminiCyan,
-                                            labelColor = TextSecondary
-                                        )
-                                    )
-                                }
-                            }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        fpsOptions.forEach { (fps, label) ->
+                            FilterChip(
+                                selected = captureState.burstFps == fps,
+                                onClick = { CaptureStateManager.setBurstFps(context, fps) },
+                                label = { Text(label, fontSize = 11.sp) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("fps_chip_$fps"),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = GeminiCyan.copy(alpha = 0.2f),
+                                    selectedLabelColor = GeminiCyan,
+                                    labelColor = TextSecondary
+                                )
+                            )
                         }
                     }
 
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Not: Asistan modu sistem limiti nedeniyle ~3-5 FPS ile sınırlandırılır; gerçek 60 FPS takılmasız kayıt için aşağıdaki Canlı Ekran Servisi donanımsal Surface kullanır.",
+                        text = "Mod 1 (Asistan) sistem kısıtı nedeniyle ~2-4 FPS tavanındadır. Gerçek 30/60 FPS sıfır-kopya kayıt için aşağıdaki Mod 2 (Canlı Ekran Servisi) kullanılır; hedef uygulamada onScreenCapture tetiklemez.",
                         fontSize = 10.sp,
                         color = TextSecondary,
                         lineHeight = 14.sp
                     )
 
                     Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = Icons.Default.VisibilityOff,
+                                contentDescription = null,
+                                tint = if (captureState.hideOverlayDuringRecording) GeminiCyan else TextSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(text = "Kayda Butonu Dahil Etme", color = TextPrimary, fontSize = 13.sp)
+                                Text(
+                                    text = "Kayıt başında yüzen bandı tek seferde gizler (titreme yok)",
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = captureState.hideOverlayDuringRecording,
+                            onCheckedChange = { CaptureStateManager.setHideOverlayDuringRecording(context, it) },
+                            modifier = Modifier.testTag("hide_overlay_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.Black,
+                                checkedTrackColor = GeminiCyan
+                            )
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -791,6 +869,111 @@ fun ControlPanelTab(
                                 checkedThumbColor = Color.Black,
                                 checkedTrackColor = GeminiGreen
                             )
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = Icons.Default.Speed,
+                                contentDescription = null,
+                                tint = if (captureState.enablePerfTelemetry) GeminiPurple else TextSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(text = "FPS Telemetri (ScreenCapturePerf)", color = TextPrimary, fontSize = 13.sp)
+                                Text(
+                                    text = "Saniyede 1 kez Logcat + mini geliştirici göstergesi",
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = captureState.enablePerfTelemetry,
+                            onCheckedChange = { CaptureStateManager.setEnablePerfTelemetry(context, it) },
+                            modifier = Modifier.testTag("perf_telemetry_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.Black,
+                                checkedTrackColor = GeminiPurple
+                            )
+                        )
+                    }
+
+                    if (captureState.enablePerfTelemetry) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            color = DarkSurfaceVariant,
+                            border = BorderStroke(1.dp, GeminiPurple.copy(alpha = 0.5f)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(
+                                    text = String.format(
+                                        Locale.US,
+                                        "Backend: %s • %s • %d kbps",
+                                        perfSnap.activeBackend,
+                                        perfSnap.resolution,
+                                        perfSnap.bitrateKbps
+                                    ),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = GeminiCyan
+                                )
+                                Text(
+                                    text = String.format(
+                                        Locale.US,
+                                        "Capture: %.1f FPS • Encoded: %.1f FPS • Drop: %d • Avg: %.0fms (Max: %.0fms)",
+                                        perfSnap.captureFps,
+                                        perfSnap.encodedFps,
+                                        perfSnap.droppedFrames,
+                                        perfSnap.avgFrameIntervalMs,
+                                        perfSnap.maxFrameIntervalMs
+                                    ),
+                                    fontSize = 10.sp,
+                                    color = TextPrimary
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedButton(
+                        onClick = {
+                            try {
+                                val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                }
+                                context.startActivity(intent)
+                            } catch (_: Exception) {
+                                Toast.makeText(
+                                    context,
+                                    "Ayarlar > Uygulamalar > Pil Tasarrufu > Kısıtlama yok seçeneğini açın.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        },
+                        border = BorderStroke(1.dp, GeminiGreen.copy(alpha = 0.7f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = GeminiGreen),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("battery_optimization_button")
+                    ) {
+                        Icon(Icons.Default.BatterySaver, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "HyperOS/MIUI Pil Optimizasyonu ('Kısıtlama yok')",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
@@ -913,14 +1096,14 @@ fun ControlPanelTab(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "İsteğe Bağlı: Canlı Ekran Yakalama Servisi",
+                        text = "Mod 2: Sıfır Kopya Video (30/60 FPS • MediaProjection)",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TextPrimary
+                        fontWeight = FontWeight.Bold,
+                        color = GeminiCyan
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Not: Bu seçenek Android Ekran Paylaşımı (MediaProjection) kullanır; bazı sohbet uygulamaları ekran paylaşımını algılayabilir. Bildirim gitmemesi için yukarıdaki Asistan modunu kullanın.",
+                        text = "Android 14+ uyumlu tekil VirtualDisplay doğrudan donanımsal MediaCodec Surface hattına bağlanır (CPU kopyası ve GC sıfır). Hedef uygulamanın onScreenCapture geri çağrısını tetiklemez; yalnızca Android'in sistem ekran paylaşımı göstergesini açar.",
                         fontSize = 11.sp,
                         color = TextSecondary,
                         lineHeight = 15.sp
@@ -942,9 +1125,9 @@ fun ControlPanelTab(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Column {
-                                Text(text = "Mikrofon Sesi (Canlı Mod)", color = TextPrimary, fontSize = 13.sp)
+                                Text(text = "Mikrofon Sesi (İzole AAC Thread)", color = TextPrimary, fontSize = 13.sp)
                                 Text(
-                                    text = if (includeAudio) "Canlı serviste ses kaydedilir" else "Sessiz kayıt",
+                                    text = if (includeAudio) "Video ile monotonik saatte senkronize edilir" else "Sessiz kayıt",
                                     fontSize = 11.sp,
                                     color = TextSecondary
                                 )
@@ -960,13 +1143,48 @@ fun ControlPanelTab(
                         )
                     }
 
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = Icons.Default.PhotoLibrary,
+                                contentDescription = null,
+                                tint = if (captureState.autoExportToGallery) GeminiGreen else TextSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(text = "Otomatik Galeriye Aktar", color = TextPrimary, fontSize = 13.sp)
+                                Text(
+                                    text = if (captureState.autoExportToGallery) "Pictures/ScreenCaptures & Movies/ScreenRecordings" else "Gizli sandbox (filesDir/captures) — önerilir",
+                                    fontSize = 10.sp,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = captureState.autoExportToGallery,
+                            onCheckedChange = { CaptureStateManager.setAutoExportToGallery(context, it) },
+                            modifier = Modifier.testTag("auto_export_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.Black,
+                                checkedTrackColor = GeminiGreen
+                            )
+                        )
+                    }
+
                     Spacer(modifier = Modifier.height(10.dp))
 
                     OutlinedButton(
                         onClick = onRequestMediaProjection,
-                        border = BorderStroke(1.dp, if (captureState.isProjectionReady) GeminiGreen else DarkBorder),
+                        border = BorderStroke(1.dp, if (captureState.isProjectionReady) GeminiGreen else GeminiCyan),
                         colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = if (captureState.isProjectionReady) GeminiGreen else TextPrimary
+                            contentColor = if (captureState.isProjectionReady) GeminiGreen else GeminiCyan
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -979,7 +1197,7 @@ fun ControlPanelTab(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (captureState.isProjectionReady) "✓ Canlı Ekran Servisi Aktif" else "Canlı Ekran Servisini Başlat (Opsiyonel)",
+                            text = if (captureState.isProjectionReady) "✓ Mod 2 Canlı Servis Aktif (30/60 FPS)" else "Mod 2 Canlı Ekran Servisini Başlat",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -1206,32 +1424,32 @@ fun ArchitectureTab() {
         item {
             ArchStepItem(
                 step = "1",
-                title = "Dijital Asistan Ekran Bağlamı (VoiceInteractionSession)",
-                desc = "Cihazın Varsayılan Asistanı olarak ekran paylaşımı izni istemeden tekli fotoğraf ve ardışık sessiz video kareleri yakalar."
+                title = "Mod 1 — Sıfır Sistem Göstergeli Asistan (VoiceInteractionSession)",
+                desc = "MediaProjection kullanmadan tekil kare alır (~2-4 FPS OS tavanı). Hiçbir ekran paylaşımı göstergesi açmaz."
             )
         }
 
         item {
             ArchStepItem(
                 step = "2",
-                title = "Güç Tuşu Hızlı Çift Basma Algılama",
-                desc = "ACTION_SCREEN_OFF -> ACTION_SCREEN_ON zaman farkını (80-2000ms) analiz ederek sessiz burst MP4 video kaydını başlatıp durdurur."
+                title = "Mod 2 — Sıfır Kopya Surface Video (30/60 FPS, Android 14+ Tekil VirtualDisplay)",
+                desc = "MediaProjection + tekil VirtualDisplay doğrudan MediaCodec.createInputSurface() hattına bağlanır. CPU kopyası ve GC sıfırdır; onScreenCapture geri çağrısını tetiklemez."
             )
         }
 
         item {
             ArchStepItem(
                 step = "3",
-                title = "Gerçek Zamanlı H.264 MP4 Kodlayıcı (FrameVideoEncoder)",
-                desc = "Yakalanan kareleri kare zaman damgalarıyla MediaCodec + MediaMuxer üzerinden akıcı H.264 MP4 videoya dönüştürür."
+                title = "İzole Ses Hattı (AudioRecord → AAC) ve Monotonik PTS Senkronizasyonu",
+                desc = "Mikrofon sesi ayrı thread üzerinde kodlanır; video ve ses System.nanoTime()/1000L saatiyle senkronize edilir ve 0-kare çökme koruması uygulanır."
             )
         }
 
         item {
             ArchStepItem(
                 step = "4",
-                title = "İzole Sandbox + İsteğe Bağlı Galeri Aktarımı",
-                desc = "Tüm medya uygulamanın özel dizininde (filesDir/captures) saklanır. Yalnızca siz 'Galeriye Aktar' dediğinizde MediaStore'a aktarılır."
+                title = "İzole Sandbox + Opsiyonel MediaStore (IS_PENDING)",
+                desc = "Tüm kayıtlar varsayılan olarak filesDir/captures içinde tutulur. Dışa aktarım yalnızca Dispatchers.IO üzerinde Pictures/ScreenCaptures ve Movies/ScreenRecordings klasörlerine yapılır."
             )
         }
     }

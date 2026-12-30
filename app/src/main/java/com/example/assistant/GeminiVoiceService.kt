@@ -20,6 +20,7 @@ import androidx.core.content.FileProvider
 import com.example.CaptureEvent
 import com.example.CaptureStateManager
 import com.example.LiveVideoEncoder
+import com.example.PerfTelemetry
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -168,6 +169,7 @@ class GeminiVoiceService : VoiceInteractionService() {
 
         fun onAssistantBurstNullFrame() {
             consecutiveNullFrames++
+            PerfTelemetry.recordDroppedFrame()
             pendingFrameDeferred?.complete(false)
             Log.w(TAG, "Asistan karesi null döndü (ardışık=$consecutiveNullFrames)")
         }
@@ -454,16 +456,10 @@ class GeminiVoiceService : VoiceInteractionService() {
                 }
 
                 // Kullanıcı tekrar basılı tutana kadar ASLA otomatik durdurma!
-                val currentTargetFps = CaptureStateManager.state.value.burstFps.coerceIn(6, 60)
+                // Mod 1 (VoiceInteractionService) işletim sistemi tavanı ~2-4 FPS olduğundan
+                // yapay bekleme eklemeden yalnızca ardışık null hatalarında kısa geri çekilme uygula.
                 if (!gotFrame && consecutiveNullFrames >= 3) {
-                    delay(600L)
-                } else if (currentTargetFps < 30) {
-                    val targetIntervalMs = 1000L / currentTargetFps
-                    val spent = System.currentTimeMillis() - frameStart
-                    val waitMs = targetIntervalMs - spent
-                    if (waitMs > 0) {
-                        delay(waitMs)
-                    }
+                    delay(250L)
                 }
             }
         }

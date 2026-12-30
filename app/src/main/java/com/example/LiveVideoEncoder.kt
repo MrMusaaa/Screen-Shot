@@ -72,11 +72,11 @@ class LiveVideoEncoder(
     private var muxerStarted = false
     private val bufferInfo = MediaCodec.BufferInfo()
 
-    private var baseTimestampMs: Long = -1L
+    private var baseTimestampNs: Long = -1L
     private var lastQueuedPtsUs: Long = -1L
     private var lastWrittenPtsUs: Long = -1L
     private var submittedFrameCount: Int = 0
-    private var lastTimestampMs: Long = 0L
+    private var lastTimestampNs: Long = 0L
 
     private var retainedPaddingBitmap: Bitmap? = null
     private val destRect = Rect(0, 0, width, height)
@@ -98,24 +98,41 @@ class LiveVideoEncoder(
             try {
                 val safeFps = targetFps.coerceIn(6, 60)
                 val bitrate = if (minOf(width, height) >= 900) 4_500_000 else 3_000_000
+                val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                val supportsVbr = try {
+                    c.codecInfo.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                        .encoderCapabilities
+                        ?.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR) == true
+                } catch (_: Exception) {
+                    false
+                }
                 val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                     setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                    setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+                    setInteger(
+                        MediaFormat.KEY_BITRATE_MODE,
+                        if (supportsVbr) MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
+                        else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR
+                    )
                     setInteger(MediaFormat.KEY_FRAME_RATE, safeFps)
                     setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                    setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         setInteger(MediaFormat.KEY_PRIORITY, 0) // Gerçek zamanlı öncelik
                         setInteger(MediaFormat.KEY_OPERATING_RATE, safeFps.coerceAtLeast(30))
                     }
                 }
 
-                val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                 c.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 val surface = c.createInputSurface()
                 c.start()
 
                 val m = MediaMuxer(outputFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                PerfTelemetry.beginSession(
+                    resolution = "${width}x${height}",
+                    bitrateBps = bitrate,
+                    backend = PerfTelemetry.BACKEND_TAKESHOT_FALLBACK
+                )
 
                 synchronized(surfaceLock) {
                     if (isStopped) {
@@ -250,21 +267,23 @@ class LiveVideoEncoder(
     }
 
     private fun recordTimestamp(timestampMs: Long) {
+        val nowNs = System.nanoTime()
         synchronized(ptsLock) {
-            if (baseTimestampMs < 0L) {
-                baseTimestampMs = timestampMs
+            if (baseTimestampNs < 0L) {
+                baseTimestampNs = nowNs
             }
-            val rawPtsUs = ((timestampMs - baseTimestampMs).coerceAtLeast(0L)) * 1000L
+            val rawPtsUs = ((nowNs - baseTimestampNs).coerceAtLeast(0L)) / 1000L
             val monotonicPtsUs = if (submittedFrameCount == 0) {
                 0L
             } else {
                 maxOf(rawPtsUs, lastQueuedPtsUs + 16_666L)
             }
             lastQueuedPtsUs = monotonicPtsUs
-            lastTimestampMs = timestampMs
+            lastTimestampNs = nowNs
             submittedFrameCount++
             ptsQueue.addLast(monotonicPtsUs)
         }
+        PerfTelemetry.recordCaptureFrame(nowNs)
     }
 
     private fun nextOutputPtsUs(): Long {
@@ -272,7 +291,7 @@ class LiveVideoEncoder(
             val polled = if (ptsQueue.isNotEmpty()) {
                 ptsQueue.removeFirst()
             } else {
-                if (lastWrittenPtsUs < 0L) 0L else lastWrittenPtsUs + (1_000_000L / targetFps.coerceIn(6, 30))
+                if (lastWrittenPtsUs < 0L) 0L else lastWrittenPtsUs + (1_000_000L / targetFps.coerceIn(6, 60))
             }
             val safePts = if (lastWrittenPtsUs < 0L) polled else maxOf(polled, lastWrittenPtsUs + 10_000L)
             lastWrittenPtsUs = safePts
@@ -321,6 +340,7 @@ class LiveVideoEncoder(
                         encodedBuffer.limit(bufferInfo.offset + bufferInfo.size)
                         bufferInfo.presentationTimeUs = nextOutputPtsUs()
                         m.writeSampleData(trackIndex, encodedBuffer, bufferInfo)
+                        PerfTelemetry.recordEncodedFrame(0f)
                     }
                     c.releaseOutputBuffer(outputIndex, false)
                     if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -347,7 +367,7 @@ class LiveVideoEncoder(
         // Kısa (1-3 karelik) kayıtlarda donanımsal kodlayıcının duration=0 üretmemesi için en az 4 kareye tamamla
         val padBmp = retainedPaddingBitmap
         if (padBmp != null && !padBmp.isRecycled) {
-            var padTs = lastTimestampMs
+            var padTs = System.currentTimeMillis()
             while (submittedFrameCount in 1..3) {
                 padTs += 333L
                 drawBitmapToSurface(padBmp, padTs)
@@ -400,6 +420,7 @@ class LiveVideoEncoder(
             }
             muxerStarted = false
         }
+        PerfTelemetry.endSession()
         try {
             encoderExecutor.shutdown()
         } catch (_: Exception) {}
